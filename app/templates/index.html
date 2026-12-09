@@ -51,6 +51,14 @@
       <div><label for="end">End (optional)</label><input id="end" name="end" placeholder="1:45"></div>
     </div>
 
+    {% if targets %}
+    <label for="send_to">Send a lossless copy to (optional)</label>
+    <select id="send_to" name="send_to">
+      <option value="">Nowhere</option>
+      {% for t in targets %}<option value="{{ t.key }}">{{ t.label }}</option>{% endfor %}
+    </select>
+    <label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type="checkbox" id="post" checked style="width:auto"> Also post the audio to Discord</label>
+    {% endif %}
     <label for="message">Message (optional)</label>
     <textarea id="message" name="message" placeholder="Defaults to the video title and link"></textarea>
 
@@ -93,13 +101,15 @@ const tokenEl = $('#token');
 try { if (tokenEl) tokenEl.value = localStorage.getItem('y2d_token') || ''; } catch (e) {}
 const hdrs = () => { const h = {'Content-Type':'application/json'}; if (tokenEl && tokenEl.value) h.Authorization = 'Bearer ' + tokenEl.value; return h; };
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const labels = {queued:'Queued', downloading:'Downloading', converting:'Converting', uploading:'Uploading', done:'Posted', failed:'Failed'};
+const TARGETS = {{ targets|tojson }};
+const labels = {exporting:'Sending', queued:'Queued', downloading:'Downloading', converting:'Converting', uploading:'Uploading', done:'Posted', failed:'Failed'};
 
 $('#f').addEventListener('submit', async e => {
   e.preventDefault();
   $('#err').textContent = ''; $('#go').disabled = true;
   if (tokenEl) { try { localStorage.setItem('y2d_token', tokenEl.value); } catch (e) {} }
   const body = Object.fromEntries(new FormData(e.target));
+  const postEl = $('#post'); if (postEl) body.post = postEl.checked;
   try {
     const r = await fetch('api/jobs', {method:'POST', headers:hdrs(), body:JSON.stringify(body)});
     const j = await r.json();
@@ -118,7 +128,7 @@ async function refresh() {
     $('#jobs').innerHTML = list.length ? list.map(j => {
       const cls = j.status === 'done' ? 'done' : j.status === 'failed' ? 'failed' : j.status === 'queued' ? '' : 'working';
       const meta = [j.format.toUpperCase(), j.size_mb ? j.size_mb + ' MB' : '', (j.start||j.end) ? `${j.start||'0'}–${j.end||'end'}` : ''].filter(Boolean).join(' · ');
-      return `<div class="job"><div class="t"><b>${esc(j.title || j.url)}</b><small>${esc(meta)}</small>${j.note ? `<small>${esc(j.note)}</small>` : ''}</div><span class="pill ${cls}">${labels[j.status] || j.status}</span></div>`;
+      return `<div class="job"><div class="t"><b>${esc(j.title || j.url)}</b><small>${esc(meta)}</small>${j.note ? `<small>${esc(j.note)}</small>` : ''}${j.status === 'done' && TARGETS.length ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${TARGETS.map(t => `<a href="#" class="pill" data-job="${j.id}" data-target="${t.key}">→ ${esc(t.label)}</a>`).join('')}</div>` : ''}</div><span class="pill ${cls}">${labels[j.status] || j.status}</span></div>`;
     }).join('') : '<div class="empty">No jobs yet</div>';
   } catch (e) {}
 }
@@ -157,6 +167,15 @@ $('#cdel').addEventListener('click', async () => {
   try { const r = await fetch('api/cookies', {method:'DELETE', headers:hdrs()}); showCookies(await r.json()); cmsg('Cookies removed', true); } catch (e) { cmsg(e.message); }
 });
 loadCookies();
+$('#jobs').addEventListener('click', async e => {
+  const a = e.target.closest('a[data-job]'); if (!a) return;
+  e.preventDefault(); const old = a.textContent; a.textContent = 'Sending…';
+  try {
+    const r = await fetch(`api/jobs/${a.dataset.job}/export`, {method:'POST', headers:hdrs(), body:JSON.stringify({target:a.dataset.target})});
+    const j = await r.json(); if (!r.ok) throw new Error(j.error);
+    a.textContent = '✓ ' + j.file; a.className = 'pill done';
+  } catch (err) { a.textContent = old; alert(err.message); }
+});
 refresh(); setInterval(refresh, 2500);
 </script>
 </body>

@@ -110,6 +110,29 @@ Check the logs for `Discord bot logged in as …` to confirm it's connected. Sla
 
 In watched channels, the bot only picks up links from the sites in `BOT_ALLOWED_HOSTS`, so other links don't trigger it.
 
+## Sending tracks to other apps (e.g. a render pipeline)
+
+yt2discord can drop a **full-length, lossless** copy of a track into folders you choose, for example the inbox of a video-rendering bot or a song library.
+These copies skip Discord's size limit and aren't re-compressed.
+
+Define the folders (mounted into the container) with `EXPORT_TARGETS`, as `key|Label|/path` entries separated by `;`:
+
+```
+EXPORT_TARGETS=main|Main channel|/export/main/inbox;second|Second channel|/export/second/inbox;library|Song library|/export/songs
+```
+
+Then send tracks there in any of these ways:
+- **Buttons:** every file the bot posts gets a button for each target. Press one to send that track.
+- **Route channels:** `EXPORT_CHANNELS=<channel id>=<key>` (several separated by `;`). Links posted in those channels go straight to the target without being posted in Discord, and the bot replies "🎬 Sent … to …".
+- **`/convert send_to:`** posts the file and also sends a copy
+- **Web UI / API:** the *Send a lossless copy to* option, the → buttons on finished jobs, or `"send_to": "main", "post": false` in `POST /api/jobs`
+
+Notes:
+- Files are written as `.<name>.part` and renamed once complete, so folder watchers never see half-written files
+- Sending the same track to the same target twice is blocked, to avoid duplicates
+- Only members with **Manage Server**, or users listed in `EXPORT_USER_IDS`, can send tracks to targets
+- Downloads are cached for `CACHE_HOURS` (default 24), so pressing a button later doesn't download the track again
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -126,6 +149,11 @@ In watched channels, the bot only picks up links from the sites in `BOT_ALLOWED_
 | `AUTO_UPDATE_YTDLP` | `true` | Update yt-dlp each time the container starts |
 | `YTDLP_CHANNEL` | `nightly` | `nightly` gets YouTube fixes fastest; `stable` for the release channel |
 | `POT_PROVIDER_URL` | | URL of a bgutil PO token provider, e.g. `http://bgutil:4416` |
+| `EXPORT_TARGETS` | | Folders to send lossless copies to: `key|Label|/path;…` |
+| `EXPORT_CHANNELS` | | Route channels: `channelid=key;…` |
+| `EXPORT_USER_IDS` | | Users allowed to send tracks to targets (besides Manage Server members) |
+| `EXPORT_FORMAT` | `flac` | `flac`, `wav` or `mp3` (320 kbps) |
+| `CACHE_HOURS` | `24` | How long downloads are kept for later sending |
 | `YT_FALLBACK_CLIENTS` | `tv_simply;web_safari;mweb;tv;web_embedded;android_vr` | YouTube clients tried in turn after a 403 |
 | `YTDLP_EXTRA_ARGS` | | Extra yt-dlp arguments, e.g. `--extractor-args youtube:player_client=default` |
 | `PUID` / `PGID` | `99` / `100` | User and group IDs that own the files |

@@ -24,7 +24,8 @@ def _check_token():
 def index():
     return render_template("index.html", formats=worker.FORMATS, default_format=DEFAULT_FORMAT,
                            has_default_webhook=bool(DEFAULT_WEBHOOK), max_mb=worker.MAX_UPLOAD_MB,
-                           needs_token=bool(API_TOKEN))
+                           needs_token=bool(API_TOKEN),
+                           targets=[{"key": k, "label": t["label"]} for k, t in worker.EXPORT_TARGETS.items()])
 
 
 @app.get("/api/jobs")
@@ -47,7 +48,16 @@ def create_job():
         return jsonify(error="A valid YouTube or SoundCloud URL is required"), 400
     if fmt not in worker.FORMATS:
         return jsonify(error=f"Format must be one of {', '.join(worker.FORMATS)}"), 400
-    if not WEBHOOK_RE.match(webhook):
+    send_to = data.get("send_to") or data.get("export_to") or []
+    if isinstance(send_to, str):
+        send_to = [x for x in send_to.split(",") if x]
+    unknown = [k for k in send_to if k not in worker.EXPORT_TARGETS]
+    if unknown:
+        return jsonify(error=f"Unknown send_to target(s): {', '.join(unknown)}"), 400
+    post = str(data.get("post", "true")).lower() not in ("false", "0", "no")
+    if not post and not send_to:
+        return jsonify(error="post=false needs a send_to target"), 400
+    if post and not WEBHOOK_RE.match(webhook):
         return jsonify(error="A Discord webhook URL is required (set DISCORD_WEBHOOK_URL or enter one)"), 400
     try:
         max_mb = float(data.get("max_mb") or worker.MAX_UPLOAD_MB)
@@ -57,8 +67,31 @@ def create_job():
     start, end = (data.get("start") or "").strip(), (data.get("end") or "").strip()
     if (start and not ts.match(start)) or (end and not ts.match(end)):
         return jsonify(error="Start/end must look like 90, 1:30 or 0:01:30"), 400
-    job = worker.submit(url, fmt, webhook, (data.get("message") or "").strip(), max_mb, start, end)
+    job = worker.submit(url, fmt, webhook, (data.get("message") or "").strip(), max_mb, start, end,
+                        export_to=send_to, post=post)
     return jsonify(worker.public(job)), 201
+
+
+@app.get("/api/targets")
+def targets():
+    if (err := _check_token()):
+        return err
+    return jsonify([{"key": k, "label": t["label"]} for k, t in worker.EXPORT_TARGETS.items()])
+
+
+@app.post("/api/jobs/<job_id>/export")
+def export_job(job_id):
+    if (err := _check_token()):
+        return err
+    job = worker.jobs.get(job_id)
+    key = (request.get_json(silent=True) or {}).get("target") or request.args.get("target", "")
+    if not job:
+        return jsonify(error="No such job"), 404
+    try:
+        path = worker.export(job, key)
+    except worker.JobError as e:
+        return jsonify(error=str(e)), 400
+    return jsonify(ok=True, file=path.name, target=key)
 
 
 @app.get("/api/cookies")

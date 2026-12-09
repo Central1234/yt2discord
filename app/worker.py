@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import re
 import shlex
 import shutil
 import subprocess
@@ -23,6 +24,24 @@ POT_PROVIDER_URL = os.environ.get("POT_PROVIDER_URL", "").rstrip("/")
 # Tried in order when YouTube answers 403; unknown names are skipped by yt-dlp with a warning
 FALLBACK_CLIENTS = [c for c in os.environ.get(
     "YT_FALLBACK_CLIENTS", "tv_simply;web_safari;mweb;tv;web_embedded;android_vr").split(";") if c.strip()]
+CACHE_DIR = DOWNLOAD_DIR / "cache"
+CACHE_HOURS = float(os.environ.get("CACHE_HOURS", "24"))
+EXPORT_FORMAT = os.environ.get("EXPORT_FORMAT", "flac").lower()
+
+
+def _parse_targets(raw: str) -> dict:
+    """EXPORT_TARGETS="cbb|Central Bass Boost|/export/cbb;library|Song library|/export/songs" """
+    out = {}
+    for entry in raw.split(";"):
+        parts = [p.strip() for p in entry.split("|")]
+        if len(parts) == 3 and all(parts):
+            key = re.sub(r"[^a-z0-9_-]", "", parts[0].lower())[:20]
+            if key:
+                out[key] = {"key": key, "label": parts[1][:40], "dir": Path(parts[2])}
+    return out
+
+
+EXPORT_TARGETS = _parse_targets(os.environ.get("EXPORT_TARGETS", ""))
 FORMATS = ["mp3", "m4a", "opus", "ogg", "wav", "flac"]
 
 AUDIO_CODEC = {"mp3": "libmp3lame", "m4a": "aac", "opus": "libopus", "ogg": "libvorbis"}
@@ -72,9 +91,12 @@ def _update(job, **kw):
 
 # ---------- public API ----------
 def submit(url: str, fmt: str, webhook: str, message: str = "", max_mb: float | None = None,
-           start: str = "", end: str = "", deliver=None, source: str = "web") -> dict:
-    """deliver(path, content) overrides webhook upload (used by the Discord bot)."""
-    job = {"deliver": deliver, "source": source,
+           start: str = "", end: str = "", deliver=None, source: str = "web",
+           export_to: list | None = None, post: bool = True, on_done=None) -> dict:
+    """deliver(path, content) overrides webhook upload (used by the Discord bot).
+    export_to: EXPORT_TARGETS keys to drop a lossless copy into. post=False skips posting to Discord."""
+    job = {"deliver": deliver, "on_done": on_done, "source": source,
+        "export_to": [k for k in (export_to or []) if k in EXPORT_TARGETS], "post": post, "exports": [],
         "id": uuid.uuid4().hex[:12], "url": url, "format": fmt, "webhook": webhook,
         "message": message, "max_mb": max_mb or MAX_UPLOAD_MB, "start": start, "end": end,
         "status": "queued", "note": "", "title": "", "size_mb": None, "created": time.time(),
@@ -86,7 +108,7 @@ def submit(url: str, fmt: str, webhook: str, message: str = "", max_mb: float | 
 
 
 def public(job: dict) -> dict:
-    return {k: v for k, v in job.items() if k not in ("webhook", "deliver")}
+    return {k: v for k, v in job.items() if k not in ("webhook", "deliver", "on_done", "cache")}
 
 
 def start_worker():
@@ -101,6 +123,7 @@ def _loop():
             continue
         workdir = DOWNLOAD_DIR / "work" / job["id"]
         try:
+            _clean_cache()
             workdir.mkdir(parents=True, exist_ok=True)
             _process(job, workdir)
         except JobError as e:
@@ -109,6 +132,11 @@ def _loop():
             _update(job, status="failed", note=f"Unexpected error: {e}")
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
+            if job.get("on_done"):
+                try:
+                    job["on_done"](job)
+                except Exception:  # noqa: BLE001
+                    pass
 
 
 # ---------- helpers ----------
@@ -311,7 +339,16 @@ def _process(job, workdir: Path):
     sources = [p for p in workdir.glob("source.*") if not p.name.endswith(".part")]
     if not sources:
         raise JobError("Download produced no file")
-    src = sources[0]
+    # keep the original download for a while so it can be exported later without hitting YouTube again
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cached = CACHE_DIR / f"{job['id']}{sources[0].suffix}"
+    shutil.move(str(sources[0]), cached)
+    job["cache"] = str(cached)
+    src = cached
+
+    if not job.get("post", True):
+        _do_exports(job)
+        return
 
     _update(job, status="converting")
     dur = _duration(src)
@@ -340,7 +377,71 @@ def _process(job, workdir: Path):
     if KEEP_FILES:
         dest = DOWNLOAD_DIR / out.name
         shutil.move(str(out), dest)
-    _update(job, status="done", note=(job.get("note") + " · " if job.get("note") else "") + "Posted to Discord")
+    _update(job, note=(job.get("note") + " · " if job.get("note") else "") + "Posted to Discord")
+    _do_exports(job)
+
+
+def _do_exports(job):
+    for key in job.get("export_to") or []:
+        _update(job, status="exporting")
+        path = export(job, key)
+        _update(job, note=(job.get("note") + " · " if job.get("note") else "") + f"Sent to {EXPORT_TARGETS[key]['label']}")
+    _update(job, status="done", note=job.get("note") or "Done")
+
+
+def _clean_cache():
+    if not CACHE_DIR.is_dir():
+        return
+    cutoff = time.time() - CACHE_HOURS * 3600
+    for p in CACHE_DIR.iterdir():
+        try:
+            if p.stat().st_mtime < cutoff:
+                p.unlink()
+        except OSError:
+            pass
+
+
+def _windows_name(title: str) -> str:
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", title).strip().rstrip(". ")
+    return (name or "track")[:120]
+
+
+def export(job: dict, key: str) -> Path:
+    """Write a full-length, lossless copy of a finished job's audio into an export target."""
+    target = EXPORT_TARGETS.get(key)
+    if not target:
+        raise JobError(f"Unknown export target '{key}'")
+    src = Path(job.get("cache") or "")
+    if not src.is_file():
+        found = sorted(CACHE_DIR.glob(f"{job['id']}.*")) if CACHE_DIR.is_dir() else []
+        src = found[0] if found else src
+    if not src.is_file():
+        raise JobError(f"The downloaded audio has expired (kept for {CACHE_HOURS:g}h). Post the link again.")
+    done = [e for e in job.get("exports") or [] if e["target"] == key]
+    if done:
+        raise JobError(f"Already sent to {target['label']} as {done[0]['file']}")
+    target["dir"].mkdir(parents=True, exist_ok=True)
+    ext = {"flac": "flac", "wav": "wav", "mp3": "mp3"}.get(EXPORT_FORMAT, "flac")
+    codec = {"flac": ["-c:a", "flac"], "wav": ["-c:a", "pcm_s16le"], "mp3": ["-c:a", "libmp3lame", "-b:a", "320k"]}[ext]
+    muxer = {"flac": "flac", "wav": "wav", "mp3": "mp3"}[ext]
+    stem = _windows_name(job.get("title") or "track")
+    dest = target["dir"] / f"{stem}.{ext}"
+    n = 2
+    while dest.exists():
+        dest = target["dir"] / f"{stem} ({n}).{ext}"
+        n += 1
+    # write under a name the inbox watcher ignores, then rename once complete
+    tmp = target["dir"] / f".{dest.name}.part"
+    try:
+        _run([FFMPEG, "-y", *_trim_args(job), "-i", str(src), "-vn", "-map_metadata", "-1",
+              "-metadata", f"title={job.get('title', '')}", *codec, "-f", muxer, str(tmp)])
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    with _lock:
+        job.setdefault("exports", []).append({"target": key, "file": dest.name, "at": time.time()})
+    save_history()
+    return dest
 
 
 def _convert_audio(src, out, fmt, dur, limit):

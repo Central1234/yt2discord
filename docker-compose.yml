@@ -8,9 +8,12 @@ services:
       - BOT_CHANNEL_IDS=
       - DEFAULT_FORMAT=mp3
       - POT_PROVIDER_URL=http://bgutil:4416
+      # - EXPORT_TARGETS=main|Main channel|/export/main/inbox;library|Song library|/export/songs
+      # - EXPORT_CHANNELS=123456789012345678=main
     volumes:
       - ./config:/config
       - ./downloads:/downloads
+      # - ./export:/export
     ports:
       - "8085:8080"
     depends_on:
