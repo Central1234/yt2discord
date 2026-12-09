@@ -125,6 +125,7 @@ In watched channels, the bot only picks up links from the sites in `BOT_ALLOWED_
 | `AUTO_UPDATE_YTDLP` | `true` | Update yt-dlp each time the container starts |
 | `YTDLP_CHANNEL` | `nightly` | `nightly` gets YouTube fixes fastest; `stable` for the release channel |
 | `POT_PROVIDER_URL` | | URL of a bgutil PO token provider, e.g. `http://bgutil:4416` |
+| `YT_FALLBACK_CLIENTS` | `tv_simply;web_safari;mweb;tv;web_embedded;android_vr` | YouTube clients tried in turn after a 403 |
 | `YTDLP_EXTRA_ARGS` | | Extra yt-dlp arguments, e.g. `--extractor-args youtube:player_client=default` |
 | `PUID` / `PGID` | `99` / `100` | User and group IDs that own the files |
 

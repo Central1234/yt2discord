@@ -20,6 +20,9 @@ FFMPEG = os.environ.get("FFMPEG_BIN", "ffmpeg")
 FFPROBE = os.environ.get("FFPROBE_BIN", "ffprobe")
 YTDLP_EXTRA = shlex.split(os.environ.get("YTDLP_EXTRA_ARGS", ""))
 POT_PROVIDER_URL = os.environ.get("POT_PROVIDER_URL", "").rstrip("/")
+# Tried in order when YouTube answers 403; unknown names are skipped by yt-dlp with a warning
+FALLBACK_CLIENTS = [c for c in os.environ.get(
+    "YT_FALLBACK_CLIENTS", "tv_simply;web_safari;mweb;tv;web_embedded;android_vr").split(";") if c.strip()]
 FORMATS = ["mp3", "m4a", "opus", "ogg", "wav", "flac"]
 
 AUDIO_CODEC = {"mp3": "libmp3lame", "m4a": "aac", "opus": "libopus", "ogg": "libvorbis"}
@@ -154,10 +157,14 @@ def _ytdlp_base(workdir: Path) -> list:
     return args
 
 
+def _is_youtube(url: str) -> bool:
+    return any(h in url for h in ("youtube.com", "youtu.be"))
+
+
 def _explain(err: JobError) -> JobError:
     msg = str(err)
     if "403" in msg:
-        return JobError("YouTube refused the download (403). Restart the container to update yt-dlp, "
+        return JobError("YouTube refused the download (403) on every client. Restart the container to update yt-dlp, "
                         "make sure the bgutil token provider is running (POT_PROVIDER_URL), or add a cookies.txt to /config. Details: " + msg[-200:])
     if "Sign in to confirm" in msg:
         return JobError("YouTube wants a signed-in session for this video. Add a cookies.txt to /config (see README).")
@@ -177,10 +184,24 @@ def _process(job, workdir: Path):
         raise _explain(e)
     title = meta.get("title") or "video"
     _update(job, title=title)
+    dl = ["-f", "bestaudio/best", "-o", str(workdir / "source.%(ext)s"), job["url"]]
     try:
-        _run([*base, "-f", "bestaudio/best", "-o", str(workdir / "source.%(ext)s"), job["url"]])
-    except JobError as e:
-        raise _explain(e)
+        _run([*base, *dl])
+    except JobError as first:
+        if "403" not in str(first) or not _is_youtube(job["url"]):
+            raise _explain(first)
+        for client in FALLBACK_CLIENTS:
+            _update(job, note=f"YouTube blocked the default client, trying {client}…")
+            for p in workdir.glob("source.*"):
+                p.unlink(missing_ok=True)
+            try:
+                _run([*base, "--extractor-args", f"youtube:player_client={client}", *dl])
+                _update(job, note=f"Downloaded via {client} client")
+                break
+            except JobError:
+                continue
+        else:
+            raise _explain(first)
     sources = [p for p in workdir.glob("source.*") if not p.name.endswith(".part")]
     if not sources:
         raise JobError("Download produced no file")
