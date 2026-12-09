@@ -129,6 +129,7 @@ Then send tracks there in any of these ways:
 
 Notes:
 - Files are written as `.<name>.part` and renamed once complete, so folder watchers never see half-written files
+- Exported files are tagged with TITLE, ARTIST, ALBUM, PUBLISHER (the uploading channel, often the label), SOURCE_URL and DATE, so the receiving app can fill in titles and credits
 - Sending the same track to the same target twice is blocked, to avoid duplicates
 - Only members with **Manage Server**, or users listed in `EXPORT_USER_IDS`, can send tracks to targets
 - Downloads are cached for `CACHE_HOURS` (default 24), so pressing a button later doesn't download the track again

@@ -354,7 +354,7 @@ def _download_source(job, workdir: Path, base: list):
     except JobError as e:
         raise _explain(e)
     title = meta.get("title") or "video"
-    _update(job, title=title)
+    _update(job, title=title, meta=_song_meta(meta))
     dl = ["-f", "bestaudio/best", "-o", str(workdir / "source.%(ext)s"), job["url"]]
     try:
         _run([*base, *dl])
@@ -373,6 +373,18 @@ def _download_source(job, workdir: Path, base: list):
                 continue
         else:
             raise _explain(first)
+
+
+def _song_meta(meta: dict) -> dict:
+    """Tags for exported files, so tools like YT Autopilot know the artist, song, label and source."""
+    title = meta.get("track") or meta.get("title") or ""
+    artist = meta.get("artist") or meta.get("creator") or ""
+    uploader = meta.get("channel") or meta.get("uploader") or ""
+    if not artist and "soundcloud" in (meta.get("extractor") or "").lower() and " - " not in title:
+        artist = uploader  # on SoundCloud the uploader is usually the artist
+    year = str(meta.get("release_year") or (meta.get("upload_date") or "")[:4] or "")
+    return {"title": title, "artist": artist.split(",")[0].strip() if artist else "", "album": meta.get("album") or "",
+            "publisher": uploader, "source_url": meta.get("webpage_url") or "", "date": year}
 
 
 def _after_download(job, workdir: Path, source: Path):
@@ -473,8 +485,14 @@ def export(job: dict, key: str) -> Path:
     # write under a name the inbox watcher ignores, then rename once complete
     tmp = target["dir"] / f".{dest.name}.part"
     try:
+        m = job.get("meta") or {"title": job.get("title", "")}
+        tags = []
+        for key, tag in (("title", "TITLE"), ("artist", "ARTIST"), ("album", "ALBUM"), ("publisher", "PUBLISHER"),
+                         ("source_url", "SOURCE_URL"), ("source_url", "COMMENT"), ("date", "DATE")):
+            if m.get(key):
+                tags += ["-metadata", f"{tag}={m[key]}"]
         _run([FFMPEG, "-y", *_trim_args(job), "-i", str(src), "-vn", "-map_metadata", "-1",
-              "-metadata", f"title={job.get('title', '')}", *codec, "-f", muxer, str(tmp)])
+              *tags, *codec, "-f", muxer, str(tmp)])
         os.replace(tmp, dest)
     finally:
         tmp.unlink(missing_ok=True)
