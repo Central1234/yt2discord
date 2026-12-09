@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>yt2discord</Name>
+  <Repository>ghcr.io/central1234/yt2discord:latest</Repository>
+  <Registry>https://github.com/Central1234/yt2discord/pkgs/container/yt2discord</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/Central1234/yt2discord</Support>
+  <Project>https://github.com/Central1234/yt2discord</Project>
+  <Overview>Turn YouTube and SoundCloud links into audio files (mp3, m4a, opus, ogg, wav, flac) and post them to Discord. Use the web UI, the JSON API, or paste links straight into a Discord channel with the optional bot (also has a /convert command). Lossy files are automatically sized to fit Discord's upload limit.</Overview>
+  <Category>Downloaders: MediaApp:Music Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8080]/</WebUI>
+  <Icon>https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/discord.png</Icon>
+  <ExtraParams>--restart unless-stopped</ExtraParams>
+  <Config Name="WebUI Port" Target="8080" Default="8085" Mode="tcp" Description="Port for the web interface" Type="Port" Display="always" Required="true" Mask="false">8085</Config>
+  <Config Name="Discord Webhook URL" Target="DISCORD_WEBHOOK_URL" Default="" Mode="" Description="Default webhook (Channel settings &gt; Integrations &gt; Webhooks &gt; Copy URL). Can be overridden per job in the UI." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Max upload size (MB)" Target="MAX_UPLOAD_MB" Default="10" Mode="" Description="Files are re-encoded to fit this. 10 for normal servers; 50 for Boost level 2; 100 for level 3." Type="Variable" Display="always" Required="true" Mask="false">10</Config>
+  <Config Name="Default format" Target="DEFAULT_FORMAT" Default="mp3|m4a|opus|ogg|wav|flac" Mode="" Description="Audio format used by default in the UI, API and bot" Type="Variable" Display="always" Required="false" Mask="false">mp3</Config>
+  <Config Name="Discord bot token" Target="DISCORD_BOT_TOKEN" Default="" Mode="" Description="Optional. Enables posting links in Discord and the /convert command. Create a bot at discord.com/developers, enable Message Content Intent, and invite it with Send Messages, Attach Files, Add Reactions, Read Message History." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Bot channel IDs" Target="BOT_CHANNEL_IDS" Default="" Mode="" Description="Comma-separated channel IDs where any YouTube/SoundCloud link gets converted automatically. Elsewhere, @mention the bot or DM it. Format and clip can follow the link, e.g. 'link opus 0:30-1:45'." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Keep files" Target="KEEP_FILES" Default="false|true" Mode="" Description="Keep a copy of each converted file in the downloads folder" Type="Variable" Display="always" Required="false" Mask="false">false</Config>
+  <Config Name="API token" Target="API_TOKEN" Default="" Mode="" Description="Optional. If set, the UI and API require this token (Authorization: Bearer TOKEN). Recommended if exposed outside your LAN." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/yt2discord" Mode="rw" Description="Job history" Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/yt2discord</Config>
+  <Config Name="Downloads" Target="/downloads" Default="/mnt/user/downloads/yt2discord" Mode="rw" Description="Working space, plus kept files if Keep files is true" Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/downloads/yt2discord</Config>
+  <Config Name="Auto-update yt-dlp" Target="AUTO_UPDATE_YTDLP" Default="true|false" Mode="" Description="Update yt-dlp each time the container starts (fixes most 'download failed' errors)" Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="User ID for files" Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group ID for files" Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+</Container>

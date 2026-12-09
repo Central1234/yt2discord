@@ -1,0 +1,19 @@
+services:
+  yt2discord:
+    build: .
+    # image: ghcr.io/central1234/yt2discord:latest
+    container_name: yt2discord
+    ports:
+      - "8085:8080"
+    environment:
+      - DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/XXXX/YYYY
+      - MAX_UPLOAD_MB=10
+      - DEFAULT_FORMAT=mp3
+      - DISCORD_BOT_TOKEN=
+      - BOT_CHANNEL_IDS=
+      - KEEP_FILES=false
+      - API_TOKEN=
+    volumes:
+      - ./config:/config
+      - ./downloads:/downloads
+    restart: unless-stopped

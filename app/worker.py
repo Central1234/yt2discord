@@ -1,0 +1,239 @@
+"""Job queue: download with yt-dlp, convert with ffmpeg, fit to Discord's size limit, upload via webhook."""
+import json
+import os
+import queue
+import shutil
+import subprocess
+import threading
+import time
+import urllib.request
+import uuid
+from pathlib import Path
+
+DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads"))
+CONFIG_DIR = Path(os.environ.get("CONFIG_DIR", "/config"))
+MAX_UPLOAD_MB = float(os.environ.get("MAX_UPLOAD_MB", "10"))
+KEEP_FILES = os.environ.get("KEEP_FILES", "false").lower() == "true"
+YTDLP = os.environ.get("YTDLP_BIN", "yt-dlp")
+FFMPEG = os.environ.get("FFMPEG_BIN", "ffmpeg")
+FFPROBE = os.environ.get("FFPROBE_BIN", "ffprobe")
+FORMATS = ["mp3", "m4a", "opus", "ogg", "wav", "flac"]
+
+AUDIO_CODEC = {"mp3": "libmp3lame", "m4a": "aac", "opus": "libopus", "ogg": "libvorbis"}
+
+jobs: dict[str, dict] = {}
+_q: "queue.Queue[str]" = queue.Queue()
+_lock = threading.Lock()
+
+
+class JobError(Exception):
+    pass
+
+
+# ---------- persistence ----------
+def _history_file() -> Path:
+    return CONFIG_DIR / "history.json"
+
+
+def load_history():
+    try:
+        data = json.loads(_history_file().read_text())
+        for j in data:
+            if j.get("status") not in ("done", "failed"):
+                j["status"] = "failed"
+                j["note"] = "Interrupted by restart"
+            jobs[j["id"]] = j
+    except (FileNotFoundError, ValueError):
+        pass
+
+
+def save_history():
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        recent = [public(j) for j in sorted(jobs.values(), key=lambda j: j["created"], reverse=True)[:100]]
+        tmp = _history_file().with_suffix(".tmp")
+        tmp.write_text(json.dumps(recent, indent=1))
+        tmp.replace(_history_file())
+    except OSError:
+        pass
+
+
+def _update(job, **kw):
+    with _lock:
+        job.update(kw)
+    save_history()
+
+
+# ---------- public API ----------
+def submit(url: str, fmt: str, webhook: str, message: str = "", max_mb: float | None = None,
+           start: str = "", end: str = "", deliver=None, source: str = "web") -> dict:
+    """deliver(path, content) overrides webhook upload (used by the Discord bot)."""
+    job = {"deliver": deliver, "source": source,
+        "id": uuid.uuid4().hex[:12], "url": url, "format": fmt, "webhook": webhook,
+        "message": message, "max_mb": max_mb or MAX_UPLOAD_MB, "start": start, "end": end,
+        "status": "queued", "note": "", "title": "", "size_mb": None, "created": time.time(),
+    }
+    jobs[job["id"]] = job
+    save_history()
+    _q.put(job["id"])
+    return job
+
+
+def public(job: dict) -> dict:
+    return {k: v for k, v in job.items() if k not in ("webhook", "deliver")}
+
+
+def start_worker():
+    load_history()
+    threading.Thread(target=_loop, daemon=True).start()
+
+
+def _loop():
+    while True:
+        job = jobs.get(_q.get())
+        if not job:
+            continue
+        workdir = DOWNLOAD_DIR / "work" / job["id"]
+        try:
+            workdir.mkdir(parents=True, exist_ok=True)
+            _process(job, workdir)
+        except JobError as e:
+            _update(job, status="failed", note=str(e))
+        except Exception as e:  # noqa: BLE001
+            _update(job, status="failed", note=f"Unexpected error: {e}")
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+
+# ---------- helpers ----------
+def _run(cmd, timeout=3600):
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if p.returncode != 0:
+        tail = (p.stderr or p.stdout).strip().splitlines()[-3:]
+        raise JobError(f"{Path(cmd[0]).name} failed: {' | '.join(tail)}")
+    return p.stdout
+
+
+def _duration(path: Path) -> float:
+    out = _run([FFPROBE, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)])
+    try:
+        return float(out.strip())
+    except ValueError:
+        raise JobError("Could not read media duration")
+
+
+def _trim_args(job):
+    args = []
+    if job.get("start"):
+        args += ["-ss", job["start"]]
+    if job.get("end"):
+        args += ["-to", job["end"]]
+    return args
+
+
+def _safe_name(title: str) -> str:
+    keep = "".join(c if c.isalnum() or c in " ._-" else "_" for c in title).strip()
+    return (keep or "video")[:80]
+
+
+# ---------- pipeline ----------
+def _process(job, workdir: Path):
+    fmt = job["format"]
+    limit = int(job["max_mb"] * 1024 * 1024)
+
+    _update(job, status="downloading")
+    meta = json.loads(_run([YTDLP, "--no-playlist", "-J", job["url"]], timeout=120))
+    title = meta.get("title") or "video"
+    _update(job, title=title)
+    _run([YTDLP, "--no-playlist", "-f", "bestaudio/best", "-o", str(workdir / "source.%(ext)s"), job["url"]])
+    sources = [p for p in workdir.glob("source.*") if not p.name.endswith(".part")]
+    if not sources:
+        raise JobError("Download produced no file")
+    src = sources[0]
+
+    _update(job, status="converting")
+    dur = _duration(src)
+    if job.get("start") or job.get("end"):
+        # probe the trimmed length by cutting a stream copy first
+        cut = workdir / f"cut{src.suffix}"
+        _run([FFMPEG, "-y", *_trim_args(job), "-i", str(src), "-c", "copy", str(cut)])
+        src, dur = cut, _duration(cut)
+
+    out = workdir / f"{_safe_name(title)}.{fmt}"
+    _convert_audio(src, out, fmt, dur, limit)
+
+    size = out.stat().st_size
+    _update(job, size_mb=round(size / 1048576, 2))
+    if size > limit:
+        raise JobError(f"Output is {size/1048576:.1f} MB, over the {job['max_mb']:g} MB limit. "
+                       "Try a shorter clip (start/end), a lossy format like mp3, or raise the limit if your server is boosted.")
+
+    _update(job, status="uploading")
+    content = job.get("message") or f"**{title}**\n<{job['url']}>"
+    if job.get("deliver"):
+        job["deliver"](out, content)
+    else:
+        _upload(job["webhook"], out, content)
+
+    if KEEP_FILES:
+        dest = DOWNLOAD_DIR / out.name
+        shutil.move(str(out), dest)
+    _update(job, status="done", note=(job.get("note") + " · " if job.get("note") else "") + "Posted to Discord")
+
+
+def _convert_audio(src, out, fmt, dur, limit):
+    if dur <= 0:
+        raise JobError("Source has no duration")
+    if fmt in ("wav", "flac"):
+        _run([FFMPEG, "-y", "-i", str(src), "-vn", str(out)])
+        if out.stat().st_size > limit:
+            raise JobError(f"{fmt.upper()} is lossless and too big for the limit; pick mp3/opus instead.")
+        return
+    preferred = {"mp3": 320, "m4a": 256, "opus": 160, "ogg": 192}[fmt]
+    for budget in (0.93, 0.85, 0.75):
+        kbps = min(preferred, int(limit * 8 * budget / dur / 1000))
+        if kbps < 32:
+            raise JobError(f"Audio is too long ({int(dur//60)}:{int(dur%60):02d}) to fit the limit even at 32 kbps. "
+                           "Use start/end to clip it, or raise the limit if your server is boosted.")
+        rate = ["-b:a", f"{kbps}k"] + (["-vbr", "constrained"] if fmt == "opus" else [])
+        _run([FFMPEG, "-y", "-i", str(src), "-vn", "-c:a", AUDIO_CODEC[fmt], *rate, str(out)])
+        if out.stat().st_size <= limit:
+            return
+
+
+def _upload(webhook: str, path: Path, content: str):
+    if not webhook:
+        raise JobError("No Discord webhook URL set")
+    boundary = uuid.uuid4().hex
+    payload = json.dumps({"content": content[:2000], "allowed_mentions": {"parse": []}})
+    head = (
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\n"
+        f"Content-Type: application/json\r\n\r\n{payload}\r\n"
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"{path.name}\"\r\n"
+        f"Content-Type: application/octet-stream\r\n\r\n"
+    ).encode()
+    body = head + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+    sep = "&" if "?" in webhook else "?"
+    req = urllib.request.Request(f"{webhook}{sep}wait=true", data=body, method="POST", headers={
+        "Content-Type": f"multipart/form-data; boundary={boundary}",
+        "User-Agent": "yt2discord (https://github.com, 1.0)",
+    })
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r:
+                if r.status in (200, 204):
+                    return
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")[:300]
+            if e.code == 429 and attempt < 2:
+                try:
+                    time.sleep(float(json.loads(detail).get("retry_after", 2)) + 0.5)
+                except ValueError:
+                    time.sleep(3)
+                continue
+            if e.code == 413:
+                raise JobError("Discord rejected the file as too large (413). Lower MAX_UPLOAD_MB.")
+            raise JobError(f"Discord upload failed ({e.code}): {detail}")
+        except urllib.error.URLError as e:
+            raise JobError(f"Could not reach Discord: {e.reason}")
+    raise JobError("Discord upload failed after retries")

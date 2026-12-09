@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>yt2discord · audio</title>
+<style>
+  :root { --bg:#111318; --card:#1b1e26; --line:#2a2f3a; --text:#e7e9ee; --dim:#9aa1ad; --accent:#5865f2; --ok:#3ba55d; --bad:#ed4245; --warn:#faa61a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  main { max-width:760px; margin:0 auto; padding:24px 16px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; } .sub { color:var(--dim); margin:0 0 20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  label { display:block; font-size:13px; color:var(--dim); margin:12px 0 4px; }
+  input, select, textarea { width:100%; padding:10px 12px; border-radius:8px; border:1px solid var(--line); background:#0f1116; color:var(--text); font:inherit; }
+  textarea { min-height:60px; resize:vertical; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .row3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:12px; }
+  button { margin-top:16px; width:100%; padding:12px; border:0; border-radius:8px; background:var(--accent); color:#fff; font:600 15px system-ui; cursor:pointer; }
+  button:disabled { opacity:.6; }
+  details summary { cursor:pointer; color:var(--dim); margin-top:12px; font-size:13px; }
+  .err { color:var(--bad); margin-top:10px; min-height:1em; font-size:14px; }
+  .job { display:flex; gap:12px; align-items:flex-start; padding:12px 0; border-top:1px solid var(--line); }
+  .job:first-child { border-top:0; }
+  .job .t { flex:1; min-width:0; } .job .t b { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .job small { color:var(--dim); display:block; word-break:break-word; }
+  .pill { font-size:12px; padding:3px 9px; border-radius:99px; background:var(--line); white-space:nowrap; }
+  .done { background:rgba(59,165,93,.18); color:var(--ok); } .failed { background:rgba(237,66,69,.18); color:var(--bad); }
+  .working { background:rgba(250,166,26,.16); color:var(--warn); }
+  .empty { color:var(--dim); text-align:center; padding:12px; }
+  @media (max-width:520px){ .row3 { grid-template-columns:1fr 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>YouTube &amp; SoundCloud → Discord</h1>
+  <p class="sub">Paste a link, pick a format, and it gets converted and posted to your channel. Everything comes out as audio. Lossy formats are auto-shrunk to fit {{ max_mb|round(0)|int }} MB.</p>
+
+  <form class="card" id="f">
+    <label for="url">YouTube or SoundCloud link</label>
+    <input id="url" name="url" type="url" placeholder="https://youtu.be/… or https://soundcloud.com/…" required autofocus>
+
+    <div class="row3">
+      <div>
+        <label for="format">Format</label>
+        <select id="format" name="format">
+          {% for f in formats %}<option value="{{ f }}" {% if f == default_format %}selected{% endif %}>{{ f }}</option>{% endfor %}
+        </select>
+      </div>
+      <div><label for="start">Start (optional)</label><input id="start" name="start" placeholder="0:30"></div>
+      <div><label for="end">End (optional)</label><input id="end" name="end" placeholder="1:45"></div>
+    </div>
+
+    <label for="message">Message (optional)</label>
+    <textarea id="message" name="message" placeholder="Defaults to the video title and link"></textarea>
+
+    <details {% if not has_default_webhook %}open{% endif %}>
+      <summary>Advanced</summary>
+      <label for="webhook">Discord webhook URL {% if has_default_webhook %}(leave blank to use the default){% endif %}</label>
+      <input id="webhook" name="webhook" placeholder="https://discord.com/api/webhooks/…" {% if not has_default_webhook %}required{% endif %}>
+      <div class="row">
+        <div><label for="max_mb">Size limit (MB)</label><input id="max_mb" name="max_mb" type="number" step="1" min="1" value="{{ max_mb|int }}"></div>
+        {% if needs_token %}<div><label for="token">API token</label><input id="token" type="password"></div>{% endif %}
+      </div>
+    </details>
+
+    <button id="go" type="submit">Convert &amp; post</button>
+    <div class="err" id="err"></div>
+  </form>
+
+  <div class="card"><div id="jobs"><div class="empty">No jobs yet</div></div></div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const tokenEl = $('#token');
+try { if (tokenEl) tokenEl.value = localStorage.getItem('y2d_token') || ''; } catch (e) {}
+const hdrs = () => { const h = {'Content-Type':'application/json'}; if (tokenEl && tokenEl.value) h.Authorization = 'Bearer ' + tokenEl.value; return h; };
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const labels = {queued:'Queued', downloading:'Downloading', converting:'Converting', uploading:'Uploading', done:'Posted', failed:'Failed'};
+
+$('#f').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('#err').textContent = ''; $('#go').disabled = true;
+  if (tokenEl) { try { localStorage.setItem('y2d_token', tokenEl.value); } catch (e) {} }
+  const body = Object.fromEntries(new FormData(e.target));
+  try {
+    const r = await fetch('api/jobs', {method:'POST', headers:hdrs(), body:JSON.stringify(body)});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'Request failed');
+    $('#url').value = ''; $('#start').value = ''; $('#end').value = ''; $('#message').value = '';
+    refresh();
+  } catch (err) { $('#err').textContent = err.message; }
+  $('#go').disabled = false;
+});
+
+async function refresh() {
+  try {
+    const r = await fetch('api/jobs', {headers:hdrs()});
+    if (!r.ok) return;
+    const list = await r.json();
+    $('#jobs').innerHTML = list.length ? list.map(j => {
+      const cls = j.status === 'done' ? 'done' : j.status === 'failed' ? 'failed' : j.status === 'queued' ? '' : 'working';
+      const meta = [j.format.toUpperCase(), j.size_mb ? j.size_mb + ' MB' : '', (j.start||j.end) ? `${j.start||'0'}–${j.end||'end'}` : ''].filter(Boolean).join(' · ');
+      return `<div class="job"><div class="t"><b>${esc(j.title || j.url)}</b><small>${esc(meta)}</small>${j.note ? `<small>${esc(j.note)}</small>` : ''}</div><span class="pill ${cls}">${labels[j.status] || j.status}</span></div>`;
+    }).join('') : '<div class="empty">No jobs yet</div>';
+  } catch (e) {}
+}
+refresh(); setInterval(refresh, 2500);
+</script>
+</body>
+</html>
