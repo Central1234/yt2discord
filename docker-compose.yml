@@ -1,7 +1,7 @@
 services:
   yt2discord:
     build: .
-    # image: ghcr.io/central1234/yt2discord:latest
+    # image: ghcr.io/YOUR_GITHUB_USER/yt2discord:latest
     container_name: yt2discord
     ports:
       - "8085:8080"

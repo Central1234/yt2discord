@@ -1,74 +1,152 @@
 # yt2discord
 
-Turn YouTube and SoundCloud links into audio files and post them to Discord.
+A self-hosted Discord bot that turns YouTube and SoundCloud links into audio files.
 
-- **Web UI**: paste a link, pick a format, and it's posted to your channel through a webhook
-- **Discord bot** (optional): paste a link in a watched channel, @mention the bot, DM it, or use `/convert`. The file is posted back in the same channel.
+Post a link in a channel, and the bot replies with an MP3 (or another format you choose), sized to fit the server's upload limit.
+
+```
+https://youtu.be/dQw4w9WgXcQ
+https://soundcloud.com/artist/track opus
+https://youtu.be/dQw4w9WgXcQ m4a 1:10-2:30
+/convert url:https://youtu.be/dQw4w9WgXcQ format:flac start:0:30 end:1:00
+```
+
+## Features
+
+- **Paste and go**: links posted in watched channels are converted automatically. You can also @mention the bot in any channel, or DM it.
+- **Slash command**: `/convert` takes a URL, a format, and optional start and end times
 - **Formats**: mp3 (default), m4a, opus, ogg, wav, flac
-- **Fits Discord's limit**: lossy formats are re-encoded at whatever bitrate fits (10 MB by default). With the bot, it picks up the server's Boost limit automatically.
-- **Clips**: optional start/end, e.g. `0:30` to `1:45`
+- **Clips**: add `start-end` after the link, e.g. `0:30-1:45`
+- **Fits the upload limit**: lossy formats are re-encoded at the highest bitrate that fits the server's limit, including Boost tiers
+- **Status at a glance**: ⏳ while working, then a reply with the file and ✅, or ❌ with the reason
+- **Optional web UI and API** for sending links from a browser, script or phone shortcut, posted through a webhook
+- Runs as a single Docker container, with an Unraid template included
 
-## 1. Build the image
+## Setting up the bot
 
-Push this folder to a GitHub repo (e.g. `Central1234/yt2discord`). The included workflow builds
-`ghcr.io/<owner>/yt2discord:latest` for amd64 and arm64 on every push, and rebuilds it weekly.
-After the first build, open the package's settings on GitHub and set its visibility to **Public** so Unraid can pull it without logging in.
+### 1. Create the Discord application
 
-Or build it on the Unraid box: `docker build -t yt2discord .` and set the template's Repository to `yt2discord`.
+1. Open the [Discord Developer Portal](https://discord.com/developers/applications) and click **New Application**
+2. Go to the **Bot** tab and click **Reset Token**. Copy the token and keep it private.
+3. On the same tab, under **Privileged Gateway Intents**, turn on **Message Content Intent**.
+   The bot needs this to read links in messages. Without it, only `/convert` will work.
 
-## 2. Install on Unraid
+### 2. Invite the bot to your server
 
-1. Copy `unraid/yt2discord.xml` to `/boot/config/plugins/dockerMan/templates-user/my-yt2discord.xml`
-   (if your repo name isn't `Central1234/yt2discord`, change the `<Repository>` line first)
-2. Docker tab → **Add Container** → choose **yt2discord** from the template dropdown
-3. Fill in the webhook and/or bot token and click Apply. The web UI is on port 8085.
+1. Go to **OAuth2 → URL Generator**
+2. Under Scopes, tick `bot` and `applications.commands`
+3. Under Bot Permissions, tick:
+   - View Channels
+   - Send Messages
+   - Attach Files
+   - Add Reactions
+   - Read Message History
+4. Open the generated URL and pick your server
 
-## 3. Discord setup
+### 3. Choose channels to watch (optional)
 
-**Webhook (for the web UI):** Channel settings → Integrations → Webhooks → New Webhook → Copy Webhook URL.
+In Discord, turn on **Settings → Advanced → Developer Mode**. Then right-click a channel and choose **Copy Channel ID**.
+Put one or more IDs, separated by commas, in `BOT_CHANNEL_IDS`. Any YouTube or SoundCloud link posted in those channels (or in their threads) is converted.
 
-**Bot (for posting links in Discord):**
-1. Go to https://discord.com/developers/applications → New Application → **Bot** → Reset Token, and copy the token into `DISCORD_BOT_TOKEN`
-2. On the same page, turn on **Message Content Intent**. Without it, only `/convert` works.
-3. OAuth2 → URL Generator: tick the `bot` and `applications.commands` scopes, plus the Send Messages, Attach Files, Add Reactions and Read Message History permissions. Open the URL to invite the bot.
-4. To watch channels, turn on Developer Mode in Discord, right-click a channel → Copy Channel ID, and add it to `BOT_CHANNEL_IDS` (comma-separated)
+Without any watched channels, the bot still responds to @mentions, DMs and `/convert`.
 
-Using the bot:
+### 4. Run the container
+
+**Docker Compose**
+
+```yaml
+services:
+  yt2discord:
+    image: ghcr.io/YOUR_GITHUB_USER/yt2discord:latest   # or build: .
+    container_name: yt2discord
+    environment:
+      - DISCORD_BOT_TOKEN=your-bot-token
+      - BOT_CHANNEL_IDS=123456789012345678
+      - DEFAULT_FORMAT=mp3
+    volumes:
+      - ./config:/config
+      - ./downloads:/downloads
+    ports:
+      - "8085:8080"   # only needed for the web UI
+    restart: unless-stopped
 ```
-https://youtu.be/abc123                     → mp3
-https://soundcloud.com/artist/track opus    → opus
-https://youtu.be/abc123 m4a 1:10-2:30       → m4a clip
-/convert url:… format:flac start:0:30
+
+**Docker CLI**
+
 ```
-The bot reacts ⏳ while it works, then replies with the file and adds ✅, or ❌ with the reason.
-In watched channels it only picks up YouTube/SoundCloud links (change this with `BOT_ALLOWED_HOSTS`). When you @mention or DM it, any link yt-dlp supports will work.
+docker run -d --name yt2discord \
+  -e DISCORD_BOT_TOKEN=your-bot-token \
+  -e BOT_CHANNEL_IDS=123456789012345678 \
+  -v ./config:/config -v ./downloads:/downloads \
+  -p 8085:8080 --restart unless-stopped \
+  ghcr.io/YOUR_GITHUB_USER/yt2discord:latest
+```
 
-## Settings
+**Unraid**
 
-| Variable | Default | |
+1. Edit the `<Repository>` line in `unraid/yt2discord.xml` to point at your image
+2. Copy the file to `/boot/config/plugins/dockerMan/templates-user/`
+3. In the Docker tab, click **Add Container**, choose **yt2discord**, and fill in the bot token and channel IDs
+
+Check the logs for `Discord bot logged in as …` to confirm it's connected. Slash commands can take a minute to appear the first time.
+
+## Using the bot
+
+| Message | Result |
+|---|---|
+| `<link>` | Audio in the default format |
+| `<link> opus` | Audio in the chosen format |
+| `<link> 0:30-1:45` | Only that section of the track |
+| `<link> mp3 1:00-` | From 1:00 to the end |
+| `@yt2discord <link>` | Works in any channel, and with any site yt-dlp supports |
+| `/convert` | Slash command with fields for the link, format, start and end |
+
+In watched channels, the bot only picks up links from the sites in `BOT_ALLOWED_HOSTS`, so other links don't trigger it.
+
+## Configuration
+
+| Variable | Default | Description |
 |---|---|---|
-| `DISCORD_WEBHOOK_URL` | | Default webhook for the web UI/API |
-| `DISCORD_BOT_TOKEN` | | Enables the bot |
-| `BOT_CHANNEL_IDS` | | Channels where links are converted automatically |
-| `BOT_ALLOWED_HOSTS` | youtube.com, youtu.be, music.youtube.com, soundcloud.com, on.soundcloud.com | |
-| `MAX_UPLOAD_MB` | 10 | Webhook/web UI limit: 10 normally, 50 at Boost level 2, 100 at level 3 |
-| `DEFAULT_FORMAT` | mp3 | |
-| `KEEP_FILES` | false | Keep a copy of each file in `/downloads` |
-| `API_TOKEN` | | Locks the UI/API behind a bearer token |
-| `AUTO_UPDATE_YTDLP` | true | Updates yt-dlp on every container start |
-| `PUID` / `PGID` | 99 / 100 | |
+| `DISCORD_BOT_TOKEN` | | Bot token. Leave it empty to run without the bot. |
+| `BOT_CHANNEL_IDS` | | Comma-separated channel IDs to watch for links |
+| `BOT_ALLOWED_HOSTS` | `youtube.com,youtu.be,music.youtube.com,soundcloud.com,on.soundcloud.com` | Sites that trigger conversion in watched channels |
+| `BOT_READ_MESSAGES` | `true` | Set to `false` to use only `/convert`, without the Message Content intent |
+| `DEFAULT_FORMAT` | `mp3` | One of mp3, m4a, opus, ogg, wav, flac |
+| `DISCORD_WEBHOOK_URL` | | Default webhook for the web UI and API |
+| `MAX_UPLOAD_MB` | `10` | Size limit for webhook uploads. The bot detects each server's limit by itself. |
+| `API_TOKEN` | | If set, the web UI and API require `Authorization: Bearer <token>` |
+| `KEEP_FILES` | `false` | Keep a copy of each converted file in `/downloads` |
+| `AUTO_UPDATE_YTDLP` | `true` | Update yt-dlp each time the container starts |
+| `PUID` / `PGID` | `99` / `100` | User and group IDs that own the files |
 
-## API
+## Web UI and API (optional)
+
+The web UI is on port 8080 inside the container. Paste a link, pick a format, and the file is posted to the webhook in `DISCORD_WEBHOOK_URL`, or to a webhook you enter in the UI.
+To create a webhook, open the channel's settings and go to **Integrations → Webhooks → New Webhook → Copy Webhook URL**.
 
 ```
-curl -X POST http://unraid:8085/api/jobs -H 'Content-Type: application/json' \
-  -d '{"url":"https://youtu.be/abc123","format":"mp3","start":"0:30","end":"1:45"}'
+curl -X POST http://localhost:8085/api/jobs \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://youtu.be/dQw4w9WgXcQ","format":"mp3","start":"0:30","end":"1:45"}'
 ```
-Optional fields are `webhook`, `message` and `max_mb`. If `API_TOKEN` is set, add `-H 'Authorization: Bearer TOKEN'`.
-This works well with an iOS Shortcut on the share sheet.
 
-## Notes
+The optional fields are `webhook`, `message` and `max_mb`. `GET /api/jobs` lists recent jobs.
 
-- If downloads start failing, restart the container so it pulls the latest yt-dlp.
-- WAV and FLAC are lossless, so they can't be shrunk. Anything longer than about a minute of WAV will go over 10 MB.
-- Lossy formats are limited to 32 kbps at the lowest. At 10 MB, that covers roughly 40 minutes; for anything longer, use start/end.
+## Building the image
+
+The workflow in `.github/workflows/docker.yml` builds the image for amd64 and arm64 and pushes it to `ghcr.io/<owner>/<repo>:latest`.
+It runs on every push to `main` and again once a week, so the image keeps up with ffmpeg updates.
+GHCR packages start out private. To let Docker pull the image without logging in, open the package's settings and set its visibility to Public.
+
+To build locally instead, run `docker build -t yt2discord .`.
+
+## Troubleshooting
+
+- **The bot doesn't respond to links**: check that Message Content Intent is turned on and that the channel ID is in `BOT_CHANNEL_IDS`. Also make sure the bot can see the channel.
+- **`/convert` doesn't appear**: re-invite the bot with the `applications.commands` scope, then restart the Discord app.
+- **Downloads fail**: YouTube changes often. Restarting the container pulls the latest yt-dlp.
+- **"Too long to fit the limit"**: at 10 MB, lossy formats cover about 40 minutes. WAV and FLAC can't be compressed further, so for longer audio use a clip or a lossy format.
+
+## License
+
+GPL-3.0. See [LICENSE](LICENSE).
