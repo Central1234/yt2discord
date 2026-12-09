@@ -17,7 +17,7 @@ COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
 ENV PORT=8080 DOWNLOAD_DIR=/downloads CONFIG_DIR=/config MAX_UPLOAD_MB=10 \
-    DEFAULT_FORMAT=mp3 KEEP_FILES=false AUTO_UPDATE_YTDLP=true PUID=99 PGID=100 \
+    DEFAULT_FORMAT=mp3 KEEP_FILES=false AUTO_UPDATE_YTDLP=true YTDLP_CHANNEL=nightly PUID=99 PGID=100 \
     PYTHONUNBUFFERED=1 DENO_DIR=/tmp/deno XDG_CACHE_HOME=/tmp/cache
 VOLUME ["/config", "/downloads"]
 EXPOSE 8080

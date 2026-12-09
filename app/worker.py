@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import shlex
 import shutil
 import subprocess
 import threading
@@ -17,6 +18,7 @@ KEEP_FILES = os.environ.get("KEEP_FILES", "false").lower() == "true"
 YTDLP = os.environ.get("YTDLP_BIN", "yt-dlp")
 FFMPEG = os.environ.get("FFMPEG_BIN", "ffmpeg")
 FFPROBE = os.environ.get("FFPROBE_BIN", "ffprobe")
+YTDLP_EXTRA = shlex.split(os.environ.get("YTDLP_EXTRA_ARGS", ""))
 FORMATS = ["mp3", "m4a", "opus", "ogg", "wav", "flac"]
 
 AUDIO_CODEC = {"mp3": "libmp3lame", "m4a": "aac", "opus": "libopus", "ogg": "libvorbis"}
@@ -136,16 +138,45 @@ def _safe_name(title: str) -> str:
     return (keep or "video")[:80]
 
 
+def _ytdlp_base(workdir: Path) -> list:
+    """Common yt-dlp args: no playlists, optional cookies, user extras."""
+    args = [YTDLP, "--no-playlist", "--js-runtimes", "deno", *YTDLP_EXTRA]
+    cookies = CONFIG_DIR / "cookies.txt"
+    if cookies.is_file():
+        # yt-dlp rewrites the cookie jar, so give it a private copy
+        tmp = workdir / "cookies.txt"
+        shutil.copy(cookies, tmp)
+        args += ["--cookies", str(tmp)]
+    return args
+
+
+def _explain(err: JobError) -> JobError:
+    msg = str(err)
+    if "403" in msg:
+        return JobError("YouTube refused the download (403). Restart the container to update yt-dlp, "
+                        "or add a cookies.txt to /config (see README). Details: " + msg[-200:])
+    if "Sign in to confirm" in msg:
+        return JobError("YouTube wants a signed-in session for this video. Add a cookies.txt to /config (see README).")
+    return err
+
+
 # ---------- pipeline ----------
 def _process(job, workdir: Path):
     fmt = job["format"]
     limit = int(job["max_mb"] * 1024 * 1024)
 
     _update(job, status="downloading")
-    meta = json.loads(_run([YTDLP, "--no-playlist", "-J", job["url"]], timeout=120))
+    base = _ytdlp_base(workdir)
+    try:
+        meta = json.loads(_run([*base, "-J", job["url"]], timeout=120))
+    except JobError as e:
+        raise _explain(e)
     title = meta.get("title") or "video"
     _update(job, title=title)
-    _run([YTDLP, "--no-playlist", "-f", "bestaudio/best", "-o", str(workdir / "source.%(ext)s"), job["url"]])
+    try:
+        _run([*base, "-f", "bestaudio/best", "-o", str(workdir / "source.%(ext)s"), job["url"]])
+    except JobError as e:
+        raise _explain(e)
     sources = [p for p in workdir.glob("source.*") if not p.name.endswith(".part")]
     if not sources:
         raise JobError("Download produced no file")

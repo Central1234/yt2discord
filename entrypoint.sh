@@ -2,9 +2,11 @@
 set -e
 # YouTube changes often; grab the newest yt-dlp on start so downloads keep working.
 if [ "$AUTO_UPDATE_YTDLP" = "true" ]; then
-  echo "Updating yt-dlp..."
-  pip install --no-cache-dir -q -U "yt-dlp[default]" || echo "yt-dlp update failed, using bundled version"
+  if [ "$YTDLP_CHANNEL" = "stable" ]; then pre=""; else pre="--pre"; fi
+  echo "Updating yt-dlp ($YTDLP_CHANNEL)..."
+  pip install --no-cache-dir -q -U $pre "yt-dlp[default]" || echo "yt-dlp update failed, using bundled version"
 fi
+echo "yt-dlp $(yt-dlp --version) | deno $(deno --version 2>/dev/null | head -1 | cut -d' ' -f2)"
 
 # Run as Unraid's nobody:users (99:100) by default so files on the array have sane ownership.
 if ! getent group app >/dev/null; then groupadd -o -g "$PGID" app; fi

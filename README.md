@@ -117,6 +117,8 @@ In watched channels, the bot only picks up links from the sites in `BOT_ALLOWED_
 | `API_TOKEN` | | If set, the web UI and API require `Authorization: Bearer <token>` |
 | `KEEP_FILES` | `false` | Keep a copy of each converted file in `/downloads` |
 | `AUTO_UPDATE_YTDLP` | `true` | Update yt-dlp each time the container starts |
+| `YTDLP_CHANNEL` | `nightly` | `nightly` gets YouTube fixes fastest; `stable` for the release channel |
+| `YTDLP_EXTRA_ARGS` | | Extra yt-dlp arguments, e.g. `--extractor-args youtube:player_client=default` |
 | `PUID` / `PGID` | `99` / `100` | User and group IDs that own the files |
 
 ## Web UI and API (optional)
@@ -140,11 +142,22 @@ GHCR packages start out private. To let Docker pull the image without logging in
 
 To build locally instead, run `docker build -t yt2discord .`.
 
+## YouTube cookies (fixes most 403 errors)
+
+YouTube sometimes blocks downloads from servers it doesn't trust. Giving yt-dlp a signed-in session usually fixes this.
+
+1. In a private/incognito browser window, sign in to YouTube. A spare Google account is safest.
+2. Export cookies for youtube.com in Netscape format, for example with the "Get cookies.txt LOCALLY" extension
+3. Close the private window without signing out, so the session stays valid
+4. Save the file as `cookies.txt` in the container's `/config` folder (on Unraid, `/mnt/user/appdata/yt2discord/cookies.txt`)
+
+The bot picks it up on the next link, with no restart needed. Cookies expire eventually, so export them again if 403s come back.
+
 ## Troubleshooting
 
 - **The bot doesn't respond to links**: check that Message Content Intent is turned on and that the channel ID is in `BOT_CHANNEL_IDS`. Also make sure the bot can see the channel.
 - **`/convert` doesn't appear**: re-invite the bot with the `applications.commands` scope, then restart the Discord app.
-- **Downloads fail**: YouTube changes often. Restarting the container pulls the latest yt-dlp.
+- **Downloads fail with 403**: restart the container so it pulls the latest yt-dlp. The log's first line shows the yt-dlp and Deno versions. If 403s continue, add cookies (see above).
 - **"Too long to fit the limit"**: at 10 MB, lossy formats cover about 40 minutes. WAV and FLAC can't be compressed further, so for longer audio use a clip or a lossy format.
 
 ## License
