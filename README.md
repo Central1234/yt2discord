@@ -191,16 +191,17 @@ YouTube sometimes stops serving streams to an address it thinks is a bot. You'll
 Cookies from a signed-in session usually fix this.
 
 **1. Export the cookies (on a computer)**
-1. Open a private/incognito window and sign in to YouTube. A spare Google account is safest.
+1. Allow the extension in private windows (Chrome: `chrome://extensions` → Details → *Allow in Incognito*; Firefox: *Run in Private Windows*), then open a private window and sign in to YouTube. A spare Google account is safest.
+   In the same tab, go to `youtube.com/robots.txt` so nothing else on YouTube is open
 2. Use the "Get cookies.txt LOCALLY" extension to export cookies for youtube.com. Netscape or JSON format both work.
-3. Close the window without signing out, so the session stays valid
+3. Close the private window straight away, without signing out. If that session stays open in a browser, YouTube "rotates" the cookies and they stop working
 
 **2. Give them to the bot, using whichever is easiest**
 - **Discord:** run `/cookies` and attach the file. Only members with Manage Server can use it, and the reply is visible only to you. The bot saves the file and tests YouTube straight away. Run `/cookies` with no file to see the current status.
 - **Web UI:** paste the file or upload it in the *YouTube cookies* card, then tap **Test YouTube**
 - **Manually:** save it as `/config/cookies.txt`
 
-No restart is needed. Cookies expire eventually, so upload a fresh set if downloads start failing again.
+No restart is needed. The bot saves back the cookies YouTube refreshes during downloads, so the session stays current. Cookies expire eventually, so upload a fresh set if downloads start failing again.
 
 ## Troubleshooting
 

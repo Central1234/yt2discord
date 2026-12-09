@@ -49,6 +49,7 @@ AUDIO_CODEC = {"mp3": "libmp3lame", "m4a": "aac", "opus": "libopus", "ogg": "lib
 jobs: dict[str, dict] = {}
 _q: "queue.Queue[str]" = queue.Queue()
 _lock = threading.Lock()
+_cookie_lock = threading.Lock()
 
 
 class JobError(Exception):
@@ -178,11 +179,31 @@ def _ytdlp_base(workdir: Path) -> list:
         args += ["--extractor-args", f"youtubepot-bgutilhttp:base_url={POT_PROVIDER_URL}"]
     cookies = CONFIG_DIR / "cookies.txt"
     if cookies.is_file():
-        # yt-dlp rewrites the cookie jar, so give it a private copy
+        # yt-dlp rewrites the jar with any cookies YouTube refreshes; work on a copy and save it back afterwards
         tmp = workdir / "cookies.txt"
-        shutil.copy(cookies, tmp)
+        with _cookie_lock:
+            shutil.copy(cookies, tmp)
         args += ["--cookies", str(tmp)]
     return args
+
+
+def _save_back_cookies(workdir: Path):
+    """Keep the cookies YouTube refreshed during a download, so the session doesn't go stale."""
+    tmp, dest = workdir / "cookies.txt", CONFIG_DIR / "cookies.txt"
+    if not tmp.is_file() or not dest.is_file():
+        return
+    try:
+        lines = tmp.read_text(errors="replace").splitlines()
+        if not any("youtube.com" in l.split("\t")[0] for l in lines if len(l.split("\t")) >= 7):
+            return  # never replace a good jar with an empty/broken one
+        kept = [l for l in lines if l.startswith("# Netscape") or
+                (len(l.split("\t")) >= 7 and _yt_domain(l.split("\t")[0]))]
+        with _cookie_lock:
+            part = dest.with_suffix(".tmp")
+            part.write_text("\n".join(kept) + "\n")
+            part.replace(dest)
+    except OSError:
+        pass
 
 
 def _is_youtube(url: str) -> bool:
@@ -306,6 +327,7 @@ def test_youtube() -> dict:
     except subprocess.TimeoutExpired:
         return {"ok": False, "message": "Timed out talking to YouTube"}
     finally:
+        _save_back_cookies(workdir)
         shutil.rmtree(workdir, ignore_errors=True)
 
 
@@ -316,6 +338,17 @@ def _process(job, workdir: Path):
 
     _update(job, status="downloading")
     base = _ytdlp_base(workdir)
+    try:
+        _download_source(job, workdir, base)
+    finally:
+        _save_back_cookies(workdir)
+    sources = [p for p in workdir.glob("source.*") if not p.name.endswith(".part")]
+    if not sources:
+        raise JobError("Download produced no file")
+    _after_download(job, workdir, sources[0])
+
+
+def _download_source(job, workdir: Path, base: list):
     try:
         meta = json.loads(_run([*base, "-J", job["url"]], timeout=120))
     except JobError as e:
@@ -340,13 +373,16 @@ def _process(job, workdir: Path):
                 continue
         else:
             raise _explain(first)
-    sources = [p for p in workdir.glob("source.*") if not p.name.endswith(".part")]
-    if not sources:
-        raise JobError("Download produced no file")
+
+
+def _after_download(job, workdir: Path, source: Path):
+    title = job.get("title") or "track"
+    fmt = job["format"]
+    limit = int(job["max_mb"] * 1024 * 1024)
     # keep the original download for a while so it can be exported later without hitting YouTube again
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cached = CACHE_DIR / f"{job['id']}{sources[0].suffix}"
-    shutil.move(str(sources[0]), cached)
+    cached = CACHE_DIR / f"{job['id']}{source.suffix}"
+    shutil.move(str(source), cached)
     job["cache"] = str(cached)
     src = cached
 
