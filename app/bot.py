@@ -82,8 +82,8 @@ class Bot(discord.Client):
                         f"Cookies saved: {st['youtube_cookies']} YouTube cookies, "
                         f"{'signed in' if st['signed_in'] else 'not signed in'}.")
             else:
-                if file.size > 1_000_000:
-                    await interaction.followup.send("That file is too big to be a cookies file.", ephemeral=True)
+                if file.size > 25_000_000:
+                    await interaction.followup.send("That file is over 25 MB, which is too big for a cookies export.", ephemeral=True)
                     return
                 try:
                     st = worker.save_cookies((await file.read()).decode("utf-8", errors="replace"))

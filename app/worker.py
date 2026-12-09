@@ -200,6 +200,11 @@ def _from_json(text: str) -> list[str]:
     return lines
 
 
+def _yt_domain(domain: str) -> bool:
+    d = domain.lower().removeprefix("#httponly_").lstrip(".")
+    return d in ("youtube.com", "google.com") or d.endswith((".youtube.com", ".google.com"))
+
+
 def save_cookies(text: str) -> dict:
     text = (text or "").replace("\r\n", "\n").strip()
     if not text:
@@ -212,12 +217,13 @@ def save_cookies(text: str) -> dict:
     else:
         lines = [l for l in text.split("\n") if l.strip() and (not l.startswith("#") or l.startswith("#HttpOnly_"))]
         lines = [l for l in lines if len(l.split("\t")) >= 7]
-    yt = [l for l in lines if "youtube.com" in l.split("\t")[0] or "google.com" in l.split("\t")[0]]
+    # keep only YouTube/Google cookies: smaller file, and nothing from other sites is stored
+    yt = [l for l in lines if _yt_domain(l.split("\t")[0])]
     if not yt:
         raise JobError("No YouTube cookies found. Export cookies while on youtube.com, in Netscape (cookies.txt) or JSON format.")
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     path = _cookies_path()
-    path.write_text(COOKIE_HEADER + "\n" + "\n".join(lines) + "\n")
+    path.write_text(COOKIE_HEADER + "\n" + "\n".join(yt) + "\n")
     try:
         path.chmod(0o600)
     except OSError:
