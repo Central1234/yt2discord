@@ -191,6 +191,10 @@ def _is_youtube(url: str) -> bool:
 
 def _explain(err: JobError) -> JobError:
     msg = str(err)
+    if "no longer valid" in msg or "rotated" in msg or "exporting-youtube-cookies" in msg:
+        return JobError("YouTube says these cookies are no longer valid: they were rotated because the same "
+                        "session is still open in a browser. Export them again from a private window: sign in, "
+                        "open youtube.com/robots.txt in that tab, export, then close the private window straight away.")
     if "403" in msg:
         return JobError("YouTube refused the download (403) on every client. Restart the container to update yt-dlp, "
                         "make sure the bgutil token provider is running (POT_PROVIDER_URL), or add a cookies.txt to /config. Details: " + msg[-200:])
