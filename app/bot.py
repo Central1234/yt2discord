@@ -70,6 +70,33 @@ class Bot(discord.Client):
             await self.run_job(interaction.channel, url.strip(), format.value if format else DEFAULT_FORMAT,
                                start, end, status_msg=status_msg, guild=interaction.guild)
 
+        @self.tree.command(name="cookies", description="Upload YouTube cookies (admins only). Leave the file empty to see the status")
+        @app_commands.describe(file="cookies.txt or JSON export from youtube.com", test="Test YouTube after saving")
+        @app_commands.default_permissions(manage_guild=True)
+        @app_commands.guild_only()
+        async def cookies(interaction: discord.Interaction, file: discord.Attachment | None = None, test: bool = True):
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            if file is None:
+                st = worker.cookies_status()
+                text = ("No cookies saved." if not st["present"] else
+                        f"Cookies saved: {st['youtube_cookies']} YouTube cookies, "
+                        f"{'signed in' if st['signed_in'] else 'not signed in'}.")
+            else:
+                if file.size > 1_000_000:
+                    await interaction.followup.send("That file is too big to be a cookies file.", ephemeral=True)
+                    return
+                try:
+                    st = worker.save_cookies((await file.read()).decode("utf-8", errors="replace"))
+                except worker.JobError as e:
+                    await interaction.followup.send(f"❌ {e}", ephemeral=True)
+                    return
+                text = "✅ Cookies saved" + ("" if st["signed_in"] else
+                                             " — but no sign-in cookies found; export while signed in to YouTube")
+            if test:
+                result = await asyncio.to_thread(worker.test_youtube)
+                text += f"\n{'✅' if result['ok'] else '❌'} {result['message']}"
+            await interaction.followup.send(text, ephemeral=True)
+
         await self.tree.sync()
 
     async def on_ready(self):

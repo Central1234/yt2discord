@@ -15,4 +15,4 @@ mkdir -p "$CONFIG_DIR" "$DOWNLOAD_DIR"
 chown -R "$PUID:$PGID" "$CONFIG_DIR" "$DOWNLOAD_DIR" 2>/dev/null || true
 
 exec setpriv --reuid="$PUID" --regid="$PGID" --init-groups \
-  gunicorn --bind "0.0.0.0:$PORT" --workers 1 --threads 8 --timeout 120 --chdir /app app:app
+  gunicorn --bind "0.0.0.0:$PORT" --workers 1 --threads 8 --timeout 300 --chdir /app app:app

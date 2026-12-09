@@ -166,9 +166,109 @@ def _explain(err: JobError) -> JobError:
     if "403" in msg:
         return JobError("YouTube refused the download (403) on every client. Restart the container to update yt-dlp, "
                         "make sure the bgutil token provider is running (POT_PROVIDER_URL), or add a cookies.txt to /config. Details: " + msg[-200:])
+    if "No video formats found" in msg or "not a bot" in msg:
+        return JobError("YouTube is withholding streams from this server (it thinks it's a bot). "
+                        "Add YouTube cookies in the web UI or with /cookies in Discord.")
     if "Sign in to confirm" in msg:
         return JobError("YouTube wants a signed-in session for this video. Add a cookies.txt to /config (see README).")
     return err
+
+
+# ---------- cookies ----------
+COOKIE_HEADER = "# Netscape HTTP Cookie File"
+LOGIN_COOKIES = {"SAPISID", "__Secure-3PSID", "__Secure-1PSID", "LOGIN_INFO", "SID"}
+
+
+def _cookies_path() -> Path:
+    return CONFIG_DIR / "cookies.txt"
+
+
+def _from_json(text: str) -> list[str]:
+    """Convert a JSON cookie export (array of objects) to Netscape lines."""
+    data = json.loads(text)
+    if isinstance(data, dict):
+        data = data.get("cookies", [])
+    lines = []
+    for c in data:
+        domain = c.get("domain", "")
+        if not domain or "name" not in c:
+            continue
+        sub = "TRUE" if domain.startswith(".") else "FALSE"
+        exp = int(c.get("expirationDate") or c.get("expires") or 0)
+        lines.append("\t".join([domain, sub, c.get("path", "/"), "TRUE" if c.get("secure") else "FALSE",
+                                str(max(exp, 0)), c["name"], str(c.get("value", ""))]))
+    return lines
+
+
+def save_cookies(text: str) -> dict:
+    text = (text or "").replace("\r\n", "\n").strip()
+    if not text:
+        raise JobError("The cookies file is empty")
+    if text.startswith("[") or text.startswith("{"):
+        try:
+            lines = _from_json(text)
+        except ValueError:
+            raise JobError("That looks like JSON but couldn't be read")
+    else:
+        lines = [l for l in text.split("\n") if l.strip() and (not l.startswith("#") or l.startswith("#HttpOnly_"))]
+        lines = [l for l in lines if len(l.split("\t")) >= 7]
+    yt = [l for l in lines if "youtube.com" in l.split("\t")[0] or "google.com" in l.split("\t")[0]]
+    if not yt:
+        raise JobError("No YouTube cookies found. Export cookies while on youtube.com, in Netscape (cookies.txt) or JSON format.")
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    path = _cookies_path()
+    path.write_text(COOKIE_HEADER + "\n" + "\n".join(lines) + "\n")
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+    return cookies_status()
+
+
+def cookies_status() -> dict:
+    path = _cookies_path()
+    if not path.is_file():
+        return {"present": False}
+    names, count = set(), 0
+    for l in path.read_text(errors="replace").splitlines():
+        parts = l.split("\t")
+        if len(parts) >= 7 and "youtube.com" in parts[0]:
+            count += 1
+            names.add(parts[5])
+    return {"present": True, "youtube_cookies": count, "signed_in": bool(names & LOGIN_COOKIES),
+            "updated": path.stat().st_mtime}
+
+
+def delete_cookies() -> dict:
+    _cookies_path().unlink(missing_ok=True)
+    return cookies_status()
+
+
+TEST_URL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+
+
+def test_youtube() -> dict:
+    """Download a short public video's audio (no upload) to check YouTube access."""
+    workdir = DOWNLOAD_DIR / "work" / f"test-{uuid.uuid4().hex[:6]}"
+    workdir.mkdir(parents=True, exist_ok=True)
+    try:
+        base = _ytdlp_base(workdir)
+        out = ["-f", "bestaudio/best", "-o", str(workdir / "t.%(ext)s"), TEST_URL]
+        try:
+            _run([*base, *out], timeout=90)
+            return {"ok": True, "message": "YouTube works"}
+        except JobError as first:
+            for client in FALLBACK_CLIENTS[:3]:
+                try:
+                    _run([*base, "--extractor-args", f"youtube:player_client={client}", *out], timeout=90)
+                    return {"ok": True, "message": f"YouTube works (via {client} client)"}
+                except JobError:
+                    continue
+            return {"ok": False, "message": str(_explain(first))}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "message": "Timed out talking to YouTube"}
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
 
 
 # ---------- pipeline ----------

@@ -68,6 +68,23 @@
     <div class="err" id="err"></div>
   </form>
 
+  <div class="card" id="cookiecard">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+      <b>YouTube cookies</b><span class="pill" id="cstatus">…</span>
+    </div>
+    <small style="color:var(--dim);display:block;margin-top:6px">If YouTube blocks downloads, sign in to YouTube in a private browser window, export cookies with the “Get cookies.txt LOCALLY” extension, and paste or upload the file here.</small>
+    <label for="ctext">Paste cookies.txt (or JSON export)</label>
+    <textarea id="ctext" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com	TRUE	/	TRUE	…"></textarea>
+    <label for="cfile">…or upload the file</label>
+    <input id="cfile" type="file" accept=".txt,.json,text/plain,application/json">
+    <div class="row">
+      <button type="button" id="csave">Save cookies</button>
+      <button type="button" id="ctest" style="background:var(--line)">Test YouTube</button>
+    </div>
+    <button type="button" id="cdel" style="background:transparent;color:var(--bad);margin-top:6px;display:none">Remove cookies</button>
+    <div class="err" id="cmsg"></div>
+  </div>
+
   <div class="card"><div id="jobs"><div class="empty">No jobs yet</div></div></div>
 </main>
 <script>
@@ -105,6 +122,41 @@ async function refresh() {
     }).join('') : '<div class="empty">No jobs yet</div>';
   } catch (e) {}
 }
+const hdrNoType = () => { const h = hdrs(); delete h['Content-Type']; return h; };
+function showCookies(c) {
+  const el = $('#cstatus');
+  if (!c.present) { el.textContent = 'None'; el.className = 'pill'; $('#cdel').style.display = 'none'; return; }
+  el.textContent = c.signed_in ? 'Signed in' : 'Saved (not signed in)';
+  el.className = 'pill ' + (c.signed_in ? 'done' : 'working');
+  $('#cdel').style.display = 'block';
+}
+async function loadCookies() { try { const r = await fetch('api/cookies', {headers:hdrs()}); if (r.ok) showCookies(await r.json()); } catch (e) {} }
+function cmsg(text, ok) { const m = $('#cmsg'); m.textContent = text; m.style.color = ok ? 'var(--ok)' : 'var(--bad)'; }
+$('#csave').addEventListener('click', async () => {
+  const file = $('#cfile').files[0], text = $('#ctext').value.trim();
+  if (!file && !text) return cmsg('Paste the cookies or choose a file first');
+  $('#csave').disabled = true; cmsg('Saving…', true);
+  try {
+    let r;
+    if (file) { const fd = new FormData(); fd.append('file', file); r = await fetch('api/cookies', {method:'POST', headers:hdrNoType(), body:fd}); }
+    else r = await fetch('api/cookies', {method:'POST', headers:hdrs(), body:JSON.stringify({text})});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    showCookies(j); $('#ctext').value = ''; $('#cfile').value = '';
+    cmsg(j.signed_in ? 'Saved. Tap Test YouTube to check.' : 'Saved, but no sign-in cookies were found. Make sure you were signed in to YouTube when exporting.', j.signed_in);
+  } catch (e) { cmsg(e.message); }
+  $('#csave').disabled = false;
+});
+$('#ctest').addEventListener('click', async () => {
+  $('#ctest').disabled = true; cmsg('Testing… this can take up to a minute', true);
+  try { const r = await fetch('api/test-youtube', {method:'POST', headers:hdrs()}); const j = await r.json(); cmsg(j.message || j.error, j.ok); }
+  catch (e) { cmsg(e.message); }
+  $('#ctest').disabled = false;
+});
+$('#cdel').addEventListener('click', async () => {
+  try { const r = await fetch('api/cookies', {method:'DELETE', headers:hdrs()}); showCookies(await r.json()); cmsg('Cookies removed', true); } catch (e) { cmsg(e.message); }
+});
+loadCookies();
 refresh(); setInterval(refresh, 2500);
 </script>
 </body>

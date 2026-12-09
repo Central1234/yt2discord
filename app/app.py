@@ -61,6 +61,41 @@ def create_job():
     return jsonify(worker.public(job)), 201
 
 
+@app.get("/api/cookies")
+def get_cookies():
+    if (err := _check_token()):
+        return err
+    return jsonify(worker.cookies_status())
+
+
+@app.post("/api/cookies")
+def post_cookies():
+    if (err := _check_token()):
+        return err
+    if "file" in request.files:
+        text = request.files["file"].read().decode("utf-8", errors="replace")
+    else:
+        text = (request.get_json(silent=True) or {}).get("text") or request.form.get("text", "")
+    try:
+        return jsonify(worker.save_cookies(text))
+    except worker.JobError as e:
+        return jsonify(error=str(e)), 400
+
+
+@app.delete("/api/cookies")
+def delete_cookies():
+    if (err := _check_token()):
+        return err
+    return jsonify(worker.delete_cookies())
+
+
+@app.post("/api/test-youtube")
+def test_youtube():
+    if (err := _check_token()):
+        return err
+    return jsonify(worker.test_youtube())
+
+
 @app.get("/health")
 def health():
     return "ok"

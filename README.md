@@ -106,6 +106,7 @@ Check the logs for `Discord bot logged in as …` to confirm it's connected. Sla
 | `<link> mp3 1:00-` | From 1:00 to the end |
 | `@yt2discord <link>` | Works in any channel, and with any site yt-dlp supports |
 | `/convert` | Slash command with fields for the link, format, start and end |
+| `/cookies` | Admins: upload YouTube cookies and test access (see below) |
 
 In watched channels, the bot only picks up links from the sites in `BOT_ALLOWED_HOSTS`, so other links don't trigger it.
 
@@ -156,16 +157,22 @@ YouTube now asks for "proof of origin" tokens before it serves audio. Without th
 The included `docker-compose.yml` runs [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) next to the bot to generate those tokens. The bot uses it when `POT_PROVIDER_URL` is set (`http://bgutil:4416` in the compose file).
 If you run the provider elsewhere, point `POT_PROVIDER_URL` at it.
 
-## YouTube cookies (if 403s continue)
+## YouTube cookies (if YouTube still blocks downloads)
 
-YouTube sometimes blocks downloads from servers it doesn't trust. Giving yt-dlp a signed-in session usually fixes this.
+YouTube sometimes stops serving streams to an address it thinks is a bot. You'll see `403` or `No video formats found`.
+Cookies from a signed-in session usually fix this.
 
-1. In a private/incognito browser window, sign in to YouTube. A spare Google account is safest.
-2. Export cookies for youtube.com in Netscape format, for example with the "Get cookies.txt LOCALLY" extension
-3. Close the private window without signing out, so the session stays valid
-4. Save the file as `cookies.txt` in the container's `/config` folder (on Unraid, `/mnt/user/appdata/yt2discord/cookies.txt`)
+**1. Export the cookies (on a computer)**
+1. Open a private/incognito window and sign in to YouTube. A spare Google account is safest.
+2. Use the "Get cookies.txt LOCALLY" extension to export cookies for youtube.com. Netscape or JSON format both work.
+3. Close the window without signing out, so the session stays valid
 
-The bot picks it up on the next link, with no restart needed. Cookies expire eventually, so export them again if 403s come back.
+**2. Give them to the bot, using whichever is easiest**
+- **Discord:** run `/cookies` and attach the file. Only members with Manage Server can use it, and the reply is visible only to you. The bot saves the file and tests YouTube straight away. Run `/cookies` with no file to see the current status.
+- **Web UI:** paste the file or upload it in the *YouTube cookies* card, then tap **Test YouTube**
+- **Manually:** save it as `/config/cookies.txt`
+
+No restart is needed. Cookies expire eventually, so upload a fresh set if downloads start failing again.
 
 ## Troubleshooting
 
