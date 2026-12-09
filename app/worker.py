@@ -19,6 +19,7 @@ YTDLP = os.environ.get("YTDLP_BIN", "yt-dlp")
 FFMPEG = os.environ.get("FFMPEG_BIN", "ffmpeg")
 FFPROBE = os.environ.get("FFPROBE_BIN", "ffprobe")
 YTDLP_EXTRA = shlex.split(os.environ.get("YTDLP_EXTRA_ARGS", ""))
+POT_PROVIDER_URL = os.environ.get("POT_PROVIDER_URL", "").rstrip("/")
 FORMATS = ["mp3", "m4a", "opus", "ogg", "wav", "flac"]
 
 AUDIO_CODEC = {"mp3": "libmp3lame", "m4a": "aac", "opus": "libopus", "ogg": "libvorbis"}
@@ -141,6 +142,9 @@ def _safe_name(title: str) -> str:
 def _ytdlp_base(workdir: Path) -> list:
     """Common yt-dlp args: no playlists, optional cookies, user extras."""
     args = [YTDLP, "--no-playlist", "--js-runtimes", "deno", *YTDLP_EXTRA]
+    if POT_PROVIDER_URL:
+        # PO tokens from a bgutil provider container stop YouTube's 403s on media downloads
+        args += ["--extractor-args", f"youtubepot-bgutilhttp:base_url={POT_PROVIDER_URL}"]
     cookies = CONFIG_DIR / "cookies.txt"
     if cookies.is_file():
         # yt-dlp rewrites the cookie jar, so give it a private copy
@@ -154,7 +158,7 @@ def _explain(err: JobError) -> JobError:
     msg = str(err)
     if "403" in msg:
         return JobError("YouTube refused the download (403). Restart the container to update yt-dlp, "
-                        "or add a cookies.txt to /config (see README). Details: " + msg[-200:])
+                        "make sure the bgutil token provider is running (POT_PROVIDER_URL), or add a cookies.txt to /config. Details: " + msg[-200:])
     if "Sign in to confirm" in msg:
         return JobError("YouTube wants a signed-in session for this video. Add a cookies.txt to /config (see README).")
     return err

@@ -66,8 +66,14 @@ services:
     volumes:
       - ./config:/config
       - ./downloads:/downloads
+      - POT_PROVIDER_URL=http://bgutil:4416
     ports:
       - "8085:8080"   # only needed for the web UI
+    restart: unless-stopped
+
+  bgutil:   # YouTube token provider, see below
+    image: brainicism/bgutil-ytdlp-pot-provider:latest
+    init: true
     restart: unless-stopped
 ```
 
@@ -118,6 +124,7 @@ In watched channels, the bot only picks up links from the sites in `BOT_ALLOWED_
 | `KEEP_FILES` | `false` | Keep a copy of each converted file in `/downloads` |
 | `AUTO_UPDATE_YTDLP` | `true` | Update yt-dlp each time the container starts |
 | `YTDLP_CHANNEL` | `nightly` | `nightly` gets YouTube fixes fastest; `stable` for the release channel |
+| `POT_PROVIDER_URL` | | URL of a bgutil PO token provider, e.g. `http://bgutil:4416` |
 | `YTDLP_EXTRA_ARGS` | | Extra yt-dlp arguments, e.g. `--extractor-args youtube:player_client=default` |
 | `PUID` / `PGID` | `99` / `100` | User and group IDs that own the files |
 
@@ -142,7 +149,13 @@ GHCR packages start out private. To let Docker pull the image without logging in
 
 To build locally instead, run `docker build -t yt2discord .`.
 
-## YouTube cookies (fixes most 403 errors)
+## PO token provider (recommended for YouTube)
+
+YouTube now asks for "proof of origin" tokens before it serves audio. Without them, downloads often fail with `HTTP Error 403`.
+The included `docker-compose.yml` runs [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) next to the bot to generate those tokens. The bot uses it when `POT_PROVIDER_URL` is set (`http://bgutil:4416` in the compose file).
+If you run the provider elsewhere, point `POT_PROVIDER_URL` at it.
+
+## YouTube cookies (if 403s continue)
 
 YouTube sometimes blocks downloads from servers it doesn't trust. Giving yt-dlp a signed-in session usually fixes this.
 

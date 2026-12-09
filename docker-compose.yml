@@ -3,17 +3,23 @@ services:
     build: .
     # image: ghcr.io/YOUR_GITHUB_USER/yt2discord:latest
     container_name: yt2discord
-    ports:
-      - "8085:8080"
     environment:
-      - DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/XXXX/YYYY
-      - MAX_UPLOAD_MB=10
-      - DEFAULT_FORMAT=mp3
       - DISCORD_BOT_TOKEN=
       - BOT_CHANNEL_IDS=
-      - KEEP_FILES=false
-      - API_TOKEN=
+      - DEFAULT_FORMAT=mp3
+      - POT_PROVIDER_URL=http://bgutil:4416
     volumes:
       - ./config:/config
       - ./downloads:/downloads
+    ports:
+      - "8085:8080"
+    depends_on:
+      - bgutil
+    restart: unless-stopped
+
+  # Generates YouTube "proof of origin" tokens so downloads aren't blocked with 403
+  bgutil:
+    image: brainicism/bgutil-ytdlp-pot-provider:latest
+    container_name: yt2discord-bgutil
+    init: true
     restart: unless-stopped
