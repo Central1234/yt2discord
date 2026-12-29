@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -27,6 +29,14 @@ FALLBACK_CLIENTS = [c for c in os.environ.get(
 CACHE_DIR = DOWNLOAD_DIR / "cache"
 CACHE_HOURS = float(os.environ.get("CACHE_HOURS", "24"))
 EXPORT_FORMAT = os.environ.get("EXPORT_FORMAT", "flac").lower()
+# Long videos (multi-hour mixes) can't fit Discord's upload limit at a decent bitrate. Below MIN_KBPS the full-quality
+# file is kept here and Discord gets a download link instead (PUBLIC_URL = how Discord users reach this web UI).
+FILES_DIR = DOWNLOAD_DIR / "files"
+FILE_HOURS = float(os.environ.get("FILE_HOURS", "72"))
+MIN_KBPS = int(os.environ.get("MIN_KBPS", "96"))
+PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
+# downloads and conversions of 8-hour videos take a while; this is the most any single step may run
+STEP_TIMEOUT = float(os.environ.get("JOB_TIMEOUT_HOURS", "12")) * 3600
 
 
 def _parse_targets(raw: str) -> dict:
@@ -125,6 +135,7 @@ def _loop():
         workdir = DOWNLOAD_DIR / "work" / job["id"]
         try:
             _clean_cache()
+            _clean_files()
             workdir.mkdir(parents=True, exist_ok=True)
             _process(job, workdir)
         except JobError as e:
@@ -141,7 +152,8 @@ def _loop():
 
 
 # ---------- helpers ----------
-def _run(cmd, timeout=3600):
+def _run(cmd, timeout=None):
+    timeout = timeout or STEP_TIMEOUT
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     if p.returncode != 0:
         tail = (p.stderr or p.stdout).strip().splitlines()[-3:]
@@ -411,20 +423,37 @@ def _after_download(job, workdir: Path, source: Path):
         src, dur = cut, _duration(cut)
 
     out = workdir / f"{_safe_name(title)}.{fmt}"
-    _convert_audio(src, out, fmt, dur, limit)
-
-    size = out.stat().st_size
-    _update(job, size_mb=round(size / 1048576, 2))
-    if size > limit:
-        raise JobError(f"Output is {size/1048576:.1f} MB, over the {job['max_mb']:g} MB limit. "
-                       "Try a shorter clip (start/end), a lossy format like mp3, or raise the limit if your server is boosted.")
-
-    _update(job, status="uploading")
     content = job.get("message") or f"**{title}**\n<{job['url']}>"
-    if job.get("deliver"):
-        job["deliver"](out, content)
+    if _fits_discord(fmt, dur, limit):
+        _convert_audio(src, out, fmt, dur, limit)
+        size = out.stat().st_size
+        _update(job, size_mb=round(size / 1048576, 2))
+        if size > limit:
+            raise JobError(f"Output is {size/1048576:.1f} MB, over the {job['max_mb']:g} MB limit. "
+                           "Try a shorter clip (start/end), a lossy format like mp3, or raise the limit if your server is boosted.")
+        _update(job, status="uploading")
+        if job.get("deliver"):
+            job["deliver"](out, content)
+        else:
+            _upload(job["webhook"], out, content)
     else:
-        _upload(job["webhook"], out, content)
+        # too long for Discord at a decent quality: keep it full quality and post a link instead
+        _update(job, status="converting", note=f"{_hms(dur)} long: too big for Discord, making a download link")
+        dest_dir = FILES_DIR / job["id"]
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"{_safe_name(title)}.{fmt}"
+        _convert_full(src, dest, fmt)
+        size = dest.stat().st_size
+        _update(job, size_mb=round(size / 1048576, 2), file=f"{job['id']}/{dest.name}")
+        where = (f"{PUBLIC_URL}/files/{job['id']}/{urllib.parse.quote(dest.name)}" if PUBLIC_URL
+                 else f"`downloads/files/{job['id']}/{dest.name}` on the server (set PUBLIC_URL for a download link)")
+        content += (f"\n📦 {_hms(dur)}, {size / 1048576:,.0f} MB: too big to upload to Discord. "
+                    f"Download: {where}\n(kept for {FILE_HOURS:g} hours)")
+        _update(job, status="uploading")
+        if job.get("deliver"):
+            job["deliver"](None, content)
+        else:
+            _post_text(job["webhook"], content)
 
     if KEEP_FILES:
         dest = DOWNLOAD_DIR / out.name
@@ -474,7 +503,7 @@ def export(job: dict, key: str) -> Path:
         raise JobError(f"Already sent to {target['label']} as {done[0]['file']}")
     target["dir"].mkdir(parents=True, exist_ok=True)
     ext = {"flac": "flac", "wav": "wav", "mp3": "mp3"}.get(EXPORT_FORMAT, "flac")
-    codec = {"flac": ["-c:a", "flac"], "wav": ["-c:a", "pcm_s16le"], "mp3": ["-c:a", "libmp3lame", "-b:a", "320k"]}[ext]
+    codec = {"flac": ["-c:a", "flac"], "wav": ["-c:a", "pcm_s16le", "-rf64", "auto"], "mp3": ["-c:a", "libmp3lame", "-b:a", "320k"]}[ext]
     muxer = {"flac": "flac", "wav": "wav", "mp3": "mp3"}[ext]
     stem = _windows_name(job.get("title") or "track")
     dest = target["dir"] / f"{stem}.{ext}"
@@ -500,6 +529,60 @@ def export(job: dict, key: str) -> Path:
         job.setdefault("exports", []).append({"target": key, "file": dest.name, "at": time.time()})
     save_history()
     return dest
+
+
+def _hms(sec: float) -> str:
+    sec = int(sec)
+    return f"{sec // 3600}:{sec % 3600 // 60:02d}:{sec % 60:02d}" if sec >= 3600 else f"{sec // 60}:{sec % 60:02d}"
+
+
+def _fits_discord(fmt: str, dur: float, limit: int) -> bool:
+    """Whether a decent-quality file fits under Discord's limit (otherwise it's posted as a link)."""
+    if dur <= 0:
+        return True
+    if fmt in ("wav", "flac"):
+        est = dur * (1411 if fmt == "wav" else 900) * 1000 / 8      # rough: 16-bit stereo
+        return est <= limit
+    preferred = {"mp3": 320, "m4a": 256, "opus": 160, "ogg": 192}[fmt]
+    kbps = min(preferred, int(limit * 8 * 0.93 / dur / 1000))
+    return kbps >= min(MIN_KBPS, preferred)
+
+
+def _convert_full(src, out, fmt):
+    """Best quality for the format, no size limit."""
+    if fmt in ("wav", "flac"):
+        extra = ["-rf64", "auto"] if fmt == "wav" else []          # WAV over 4 GB needs RF64
+        _run([FFMPEG, "-y", "-i", str(src), "-vn", *extra, str(out)])
+        return
+    rate = {"mp3": ["-b:a", "320k"], "m4a": ["-b:a", "256k"], "opus": ["-b:a", "160k"], "ogg": ["-q:a", "8"]}[fmt]
+    _run([FFMPEG, "-y", "-i", str(src), "-vn", "-c:a", AUDIO_CODEC[fmt], *rate, str(out)])
+
+
+def _clean_files():
+    if not FILES_DIR.is_dir():
+        return
+    cutoff = time.time() - FILE_HOURS * 3600
+    for d in FILES_DIR.iterdir():
+        try:
+            if d.stat().st_mtime < cutoff:
+                shutil.rmtree(d, ignore_errors=True)
+        except OSError:
+            pass
+
+
+def _post_text(webhook: str, content: str):
+    if not webhook:
+        raise JobError("No Discord webhook URL set")
+    body = json.dumps({"content": content[:2000], "allowed_mentions": {"parse": []}}).encode()
+    req = urllib.request.Request(webhook, data=body, method="POST", headers={
+        "Content-Type": "application/json", "User-Agent": "yt2discord (https://github.com, 1.0)"})
+    try:
+        with urllib.request.urlopen(req, timeout=60):
+            pass
+    except urllib.error.HTTPError as e:
+        raise JobError(f"Discord post failed ({e.code}): {e.read().decode(errors='replace')[:300]}")
+    except urllib.error.URLError as e:
+        raise JobError(f"Could not reach Discord: {e.reason}")
 
 
 def _convert_audio(src, out, fmt, dur, limit):

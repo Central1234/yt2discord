@@ -1,7 +1,7 @@
 import os
 import re
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, abort, jsonify, render_template, request, send_from_directory
 
 import worker
 
@@ -26,6 +26,17 @@ def index():
                            has_default_webhook=bool(DEFAULT_WEBHOOK), max_mb=worker.MAX_UPLOAD_MB,
                            needs_token=bool(API_TOKEN),
                            targets=[{"key": k, "label": t["label"]} for k, t in worker.EXPORT_TARGETS.items()])
+
+
+@app.get("/files/<job_id>/<path:name>")
+def download_file(job_id, name):
+    """Full-quality files too big for Discord. The 12-character random job id is the key to the link."""
+    if not re.fullmatch(r"[0-9a-f]{12}", job_id) or "/" in name or "\\" in name or name.startswith("."):
+        abort(404)
+    folder = worker.FILES_DIR / job_id
+    if not (folder / name).is_file():
+        abort(404)
+    return send_from_directory(folder, name, as_attachment=True, conditional=True, max_age=0)
 
 
 @app.get("/api/jobs")

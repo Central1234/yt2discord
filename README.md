@@ -145,6 +145,10 @@ Notes:
 | `DEFAULT_FORMAT` | `mp3` | One of mp3, m4a, opus, ogg, wav, flac |
 | `DISCORD_WEBHOOK_URL` | | Default webhook for the web UI and API |
 | `MAX_UPLOAD_MB` | `10` | Size limit for webhook uploads. The bot detects each server's limit by itself. |
+| `PUBLIC_URL` | | How Discord users reach this web UI (e.g. `http://192.168.8.126:8085`). Audio too long to fit Discord at a decent quality (hours-long mixes) is kept at full quality and posted as a download link starting with this. |
+| `MIN_KBPS` | `96` | Lowest bitrate worth squeezing into Discord; below this the file goes out as a link instead. |
+| `FILE_HOURS` | `72` | How long those download links keep working. |
+| `JOB_TIMEOUT_HOURS` | `12` | Longest any single download or conversion step may run. |
 | `API_TOKEN` | | If set, the web UI and API require `Authorization: Bearer <token>` |
 | `KEEP_FILES` | `false` | Keep a copy of each converted file in `/downloads` |
 | `AUTO_UPDATE_YTDLP` | `true` | Update yt-dlp each time the container starts |

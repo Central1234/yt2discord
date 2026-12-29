@@ -194,8 +194,9 @@ class Bot(discord.Client):
         holder = {}
 
         async def send(path, content):
-            kwargs = dict(content=content, file=discord.File(str(path)),
-                          allowed_mentions=discord.AllowedMentions.none())
+            kwargs = dict(content=content, allowed_mentions=discord.AllowedMentions.none())
+            if path is not None:          # None: too big for Discord, the message carries a download link
+                kwargs["file"] = discord.File(str(path))
             if (view := export_view(holder["id"])):
                 kwargs["view"] = view
             if source_msg:
