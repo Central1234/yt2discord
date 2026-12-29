@@ -500,6 +500,17 @@ def export_audiobook(job: dict) -> Path:
     if not src.is_file():
         raise JobError(f"The downloaded audio has expired (kept for {CACHE_HOURS:g}h). Post the link again.")
     m = job.get("meta") or {}
+    if "chapters" not in m and job.get("url"):
+        # job from before chapters/covers were recorded: look them up again (no download)
+        try:
+            (DOWNLOAD_DIR / "work").mkdir(parents=True, exist_ok=True)
+            fresh = json.loads(_run([*_ytdlp_base(DOWNLOAD_DIR / "work"), "-J", job["url"]], timeout=120))
+            m = {**_song_meta(fresh), **{k: v for k, v in m.items() if v}}
+            m["chapters"] = _song_meta(fresh)["chapters"]
+            with _lock:
+                job["meta"] = m
+        except (JobError, ValueError, subprocess.TimeoutExpired):
+            pass
     title = _windows_name(m.get("video_title") or job.get("title") or "Untitled")
     author = _windows_name(m.get("publisher") or m.get("artist") or "YouTube")
     folder = AUDIOBOOK_DIR / author / title

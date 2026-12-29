@@ -105,6 +105,21 @@ def export_job(job_id):
     return jsonify(ok=True, file=path.name, target=key)
 
 
+@app.post("/api/jobs/<job_id>/audiobook")
+def audiobook_job(job_id):
+    """Save a finished job as an .m4b audiobook (the Discord button does the same)."""
+    if (err := _check_token()):
+        return err
+    job = worker.jobs.get(job_id)
+    if not job:
+        return jsonify(error="No such job"), 404
+    try:
+        path = worker.export_audiobook(job)
+    except worker.JobError as e:
+        return jsonify(error=str(e)), 400
+    return jsonify(ok=True, file=job.get("audiobook"), path=str(path))
+
+
 @app.get("/api/cookies")
 def get_cookies():
     if (err := _check_token()):
