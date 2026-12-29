@@ -35,6 +35,13 @@ FILES_DIR = DOWNLOAD_DIR / "files"
 FILE_HOURS = float(os.environ.get("FILE_HOURS", "72"))
 MIN_KBPS = int(os.environ.get("MIN_KBPS", "96"))
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
+# Long videos (mixes, talks, sleep sounds) can be saved as an audiobook for Emby/Jellyfin/Audiobookshelf:
+# AUDIOBOOK_DIR/<channel>/<title>/<title>.m4b with chapters from YouTube and the thumbnail as cover.
+AUDIOBOOK_DIR = Path(os.environ["AUDIOBOOK_DIR"]) if os.environ.get("AUDIOBOOK_DIR") else None
+AUDIOBOOK_MIN_HOURS = float(os.environ.get("AUDIOBOOK_MIN_HOURS", "2"))
+AUDIOBOOK_KBPS = int(os.environ.get("AUDIOBOOK_KBPS", "128"))
+EMBY_URL = os.environ.get("EMBY_URL", "").rstrip("/")          # optional: refresh the library afterwards
+EMBY_API_KEY = os.environ.get("EMBY_API_KEY", "")
 # downloads and conversions of 8-hour videos take a while; this is the most any single step may run
 STEP_TIMEOUT = float(os.environ.get("JOB_TIMEOUT_HOURS", "12")) * 3600
 
@@ -119,7 +126,7 @@ def submit(url: str, fmt: str, webhook: str, message: str = "", max_mb: float | 
 
 
 def public(job: dict) -> dict:
-    return {k: v for k, v in job.items() if k not in ("webhook", "deliver", "on_done", "cache")}
+    return {k: v for k, v in job.items() if k not in ("webhook", "deliver", "on_done", "cache") and not k.startswith("_")}
 
 
 def start_worker():
@@ -395,8 +402,12 @@ def _song_meta(meta: dict) -> dict:
     if not artist and "soundcloud" in (meta.get("extractor") or "").lower() and " - " not in title:
         artist = uploader  # on SoundCloud the uploader is usually the artist
     year = str(meta.get("release_year") or (meta.get("upload_date") or "")[:4] or "")
+    chapters = [{"start": float(c.get("start_time") or 0), "end": float(c.get("end_time") or 0),
+                 "title": str(c.get("title") or "")[:200]} for c in (meta.get("chapters") or [])]
     return {"title": title, "artist": artist.split(",")[0].strip() if artist else "", "album": meta.get("album") or "",
-            "publisher": uploader, "source_url": meta.get("webpage_url") or "", "date": year}
+            "publisher": uploader, "source_url": meta.get("webpage_url") or "", "date": year,
+            "video_title": meta.get("title") or title, "thumbnail": meta.get("thumbnail") or "",
+            "chapters": chapters[:500], "description": (meta.get("description") or "")[:2000]}
 
 
 def _after_download(job, workdir: Path, source: Path):
@@ -416,6 +427,7 @@ def _after_download(job, workdir: Path, source: Path):
 
     _update(job, status="converting")
     dur = _duration(src)
+    _update(job, duration=round(dur, 1))
     if job.get("start") or job.get("end"):
         # probe the trimmed length by cutting a stream copy first
         cut = workdir / f"cut{src.suffix}"
@@ -468,6 +480,98 @@ def _do_exports(job):
         path = export(job, key)
         _update(job, note=(job.get("note") + " · " if job.get("note") else "") + f"Sent to {EXPORT_TARGETS[key]['label']}")
     _update(job, status="done", note=job.get("note") or "Done")
+
+
+def audiobook_ok(job: dict) -> bool:
+    """Whether to offer 'save as audiobook' for this job."""
+    return bool(AUDIOBOOK_DIR) and float(job.get("duration") or 0) >= AUDIOBOOK_MIN_HOURS * 3600
+
+
+def export_audiobook(job: dict) -> Path:
+    """Save a finished job as an .m4b audiobook (chapters + cover) in AUDIOBOOK_DIR/<author>/<title>/."""
+    if not AUDIOBOOK_DIR:
+        raise JobError("Audiobooks aren't set up (AUDIOBOOK_DIR)")
+    if job.get("audiobook"):
+        raise JobError(f"Already saved as an audiobook: {job['audiobook']}")
+    src = Path(job.get("cache") or "")
+    if not src.is_file():
+        found = sorted(CACHE_DIR.glob(f"{job['id']}.*")) if CACHE_DIR.is_dir() else []
+        src = found[0] if found else src
+    if not src.is_file():
+        raise JobError(f"The downloaded audio has expired (kept for {CACHE_HOURS:g}h). Post the link again.")
+    m = job.get("meta") or {}
+    title = _windows_name(m.get("video_title") or job.get("title") or "Untitled")
+    author = _windows_name(m.get("publisher") or m.get("artist") or "YouTube")
+    folder = AUDIOBOOK_DIR / author / title
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = folder / f"{title}.m4b"
+    tmp_dir = DOWNLOAD_DIR / "work" / f"book-{job['id']}"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        cover = None
+        if m.get("thumbnail"):
+            try:
+                req = urllib.request.Request(m["thumbnail"], headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    raw = tmp_dir / "thumb"
+                    raw.write_bytes(r.read())
+                cover = folder / "cover.jpg"                 # Emby picks up cover.jpg next to the book
+                _run([FFMPEG, "-y", "-i", str(raw), "-frames:v", "1", "-q:v", "2", str(cover)], timeout=120)
+            except (OSError, JobError, urllib.error.URLError):
+                cover = None
+        # chapters: YouTube's own, shifted if the job was trimmed
+        meta_file = tmp_dir / "chapters.txt"
+        nice_title = m.get("video_title") or job.get("title") or title       # tags keep the real punctuation
+        nice_author = m.get("publisher") or m.get("artist") or author
+        lines = [";FFMETADATA1", f"title={_ffmeta(nice_title)}", f"artist={_ffmeta(nice_author)}",
+                 f"album_artist={_ffmeta(nice_author)}", f"album={_ffmeta(nice_title)}", "genre=Audiobook", f"comment={_ffmeta(m.get('source_url') or job.get('url', ''))}"]
+        off = _secs(job.get("start") or "")
+        stop = _secs(job.get("end") or "") or float("inf")
+        for c in m.get("chapters") or []:
+            a, b = max(c["start"], off), min(c["end"] or stop, stop)
+            if b - a >= 1:
+                lines += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={int((a - off) * 1000)}",
+                          f"END={int((b - off) * 1000)}", f"title={_ffmeta(c['title'])}"]
+        meta_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        inputs = [*_trim_args(job), "-i", str(src), "-i", str(meta_file)]
+        maps = ["-map", "0:a", "-map_metadata", "1", "-map_chapters", "1"]
+        if cover:
+            inputs += ["-i", str(cover)]
+            maps += ["-map", "2:v", "-c:v", "copy", "-disposition:v", "attached_pic"]
+        tmp = tmp_dir / "book.m4b"
+        _run([FFMPEG, "-y", *inputs, *maps, "-c:a", "aac", "-b:a", f"{AUDIOBOOK_KBPS}k",
+              "-movflags", "+faststart", "-f", "mp4", str(tmp)])
+        shutil.move(str(tmp), dest)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    rel = f"{author}/{title}/{dest.name}"
+    with _lock:
+        job["audiobook"] = rel
+    save_history()
+    if EMBY_URL and EMBY_API_KEY:
+        try:
+            req = urllib.request.Request(f"{EMBY_URL}/emby/Library/Refresh?api_key={urllib.parse.quote(EMBY_API_KEY)}",
+                                         data=b"", method="POST")
+            urllib.request.urlopen(req, timeout=20).close()
+        except (OSError, urllib.error.URLError):
+            pass
+    return dest
+
+
+def _ffmeta(text: str) -> str:
+    return re.sub(r"([=;#\\\n])", r"\\\1", str(text))
+
+
+def _secs(t: str) -> float:
+    if not t:
+        return 0.0
+    total = 0.0
+    for part in str(t).split(":"):
+        try:
+            total = total * 60 + float(part)
+        except ValueError:
+            return 0.0
+    return total
 
 
 def _clean_cache():

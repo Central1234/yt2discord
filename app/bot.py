@@ -30,6 +30,7 @@ for _pair in re.split(r"[;,]\s*", os.environ.get("EXPORT_CHANNELS", "")):
             ROUTES[int(_cid)] = _key.lower()
 EXPORT_USERS = {int(u) for u in re.split(r"[,\s]+", os.environ.get("EXPORT_USER_IDS", "")) if u.isdigit()}
 BUTTON_PREFIX = "y2d:x:"
+BOOK_KEY = "__book"
 
 URL_RE = re.compile(r"https?://[^\s<>]+")
 RANGE_RE = re.compile(r"^((?:\d+:){0,2}\d+)-((?:\d+:){0,2}\d+)?$")
@@ -49,13 +50,18 @@ def can_export(user, guild) -> bool:
 
 
 def export_view(job_id: str):
-    if not worker.EXPORT_TARGETS:
+    job = worker.jobs.get(job_id) or {}
+    book = worker.audiobook_ok(job)
+    if not worker.EXPORT_TARGETS and not book:
         return None
     view = discord.ui.View(timeout=None)
-    for t in list(worker.EXPORT_TARGETS.values())[:25]:
+    for t in list(worker.EXPORT_TARGETS.values())[:24]:
         emoji = "📚" if "lib" in t["key"] or "song" in t["label"].lower() else "🎬"
         view.add_item(discord.ui.Button(label=t["label"][:80], emoji=emoji, style=discord.ButtonStyle.secondary,
                                         custom_id=f"{BUTTON_PREFIX}{job_id}:{t['key']}"))
+    if book:   # long videos (2h+ by default) can go to Emby as an audiobook
+        view.add_item(discord.ui.Button(label="Save to Emby as audiobook", emoji="🎧", style=discord.ButtonStyle.primary,
+                                        custom_id=f"{BUTTON_PREFIX}{job_id}:{BOOK_KEY}"))
     return view
 
 
@@ -173,6 +179,9 @@ class Bot(discord.Client):
             await interaction.response.send_message("⛔ Only admins can send tracks there.", ephemeral=True)
             return
         job = worker.jobs.get(job_id)
+        if key == BOOK_KEY:
+            await self.save_audiobook(interaction, job)
+            return
         target = worker.EXPORT_TARGETS.get(key)
         if not job or not target:
             await interaction.response.send_message("That track or destination no longer exists. Post the link again.", ephemeral=True)
@@ -185,6 +194,38 @@ class Bot(discord.Client):
                 await _react(interaction.message, "🎬")
         except worker.JobError as e:
             await interaction.followup.send(f"❌ {e}", ephemeral=True)
+
+    async def save_audiobook(self, interaction: discord.Interaction, job):
+        if not job:
+            await interaction.response.send_message("That video no longer exists. Post the link again.", ephemeral=True)
+            return
+        if job.get("audiobook"):
+            await interaction.response.send_message(f"Already saved as an audiobook: `{job['audiobook']}`", ephemeral=True)
+            return
+        if job.get("_book_busy"):
+            await interaction.response.send_message("Already being saved as an audiobook…", ephemeral=True)
+            return
+        job["_book_busy"] = True
+        hours = float(job.get("duration") or 0) / 3600
+        await interaction.response.send_message(
+            f"🎧 Making the audiobook ({hours:.1f} h of audio, a few minutes)… I'll reply here when it's in Emby.",
+            ephemeral=True)
+        try:
+            path = await asyncio.to_thread(worker.export_audiobook, job)
+            text = (f"🎧 **{job.get('title')}** is in Emby's audiobooks as `{job['audiobook']}`"
+                    + ("" if worker.EMBY_URL and worker.EMBY_API_KEY else " (it shows up at Emby's next library scan)"))
+            if interaction.message:
+                await interaction.message.reply(text, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+                await _react(interaction.message, "🎧")
+        except worker.JobError as e:
+            if interaction.message:
+                await interaction.message.reply(f"❌ Couldn't make the audiobook: {e}", mention_author=False)
+        except Exception as e:  # noqa: BLE001
+            log.exception("audiobook failed")
+            if interaction.message:
+                await interaction.message.reply(f"❌ Couldn't make the audiobook: {e}", mention_author=False)
+        finally:
+            job.pop("_book_busy", None)
 
     async def run_job(self, channel, url, fmt, start, end, source_msg=None, status_msg=None, guild=None,
                       export_to=None, post=True):

@@ -149,6 +149,10 @@ Notes:
 | `MIN_KBPS` | `96` | Lowest bitrate worth squeezing into Discord; below this the file goes out as a link instead. |
 | `FILE_HOURS` | `72` | How long those download links keep working. |
 | `JOB_TIMEOUT_HOURS` | `12` | Longest any single download or conversion step may run. |
+| `AUDIOBOOK_DIR` | | Folder (mounted from your Emby/Jellyfin/Audiobookshelf audiobook library) where long videos can be saved as `.m4b` audiobooks with YouTube's chapters and the thumbnail as cover. Turns on a "Save to Emby as audiobook" button. |
+| `AUDIOBOOK_MIN_HOURS` | `2` | Videos at least this long get the audiobook button. |
+| `AUDIOBOOK_KBPS` | `128` | AAC bitrate for audiobooks. |
+| `EMBY_URL` / `EMBY_API_KEY` | | Optional: refresh Emby's library as soon as an audiobook is saved. |
 | `API_TOKEN` | | If set, the web UI and API require `Authorization: Bearer <token>` |
 | `KEEP_FILES` | `false` | Keep a copy of each converted file in `/downloads` |
 | `AUTO_UPDATE_YTDLP` | `true` | Update yt-dlp each time the container starts |
